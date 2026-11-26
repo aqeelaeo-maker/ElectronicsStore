@@ -26,7 +26,9 @@ import {
   ChevronUp,
   Barcode,
   Copy,
-  Check
+  Check,
+  Users,
+  Filter
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
@@ -57,6 +59,28 @@ interface InventoryProps {
   initialAddStock?: boolean;
 }
 
+export interface VendorSerialGroup {
+  vendorId: string | null;
+  vendorName: string;
+  isUnassigned?: boolean;
+  availableCount: number;
+  soldCount: number;
+  totalCount: number;
+  availableSerials: string[];
+  soldSerials: string[];
+  allSerials: string[];
+}
+
+export interface ProductVendorBreakdown {
+  productId: string;
+  vendors: VendorSerialGroup[];
+  allVendorNames: string[];
+  hasMultipleVendors: boolean;
+  totalAvailableSerials: number;
+  totalSerials: number;
+  primaryVendorName?: string;
+}
+
 export default function Inventory({ initialAddStock = false }: InventoryProps) {
   const navigate = useNavigate();
   const { storeId } = useAuth();
@@ -80,6 +104,8 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
   // Tabs
   const [activeTab, setActiveTab] = useState<'current' | 'history'>('current');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [expandedProductSerialsId, setExpandedProductSerialsId] = useState<string | null>(null);
+  const [modalVendorFilter, setModalVendorFilter] = useState<string>('all');
 
   // Edit Log State
   const [editingLog, setEditingLog] = useState<InventoryLog | null>(null);
@@ -171,6 +197,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
       }
 
       const selectedVendor = vendors.find(v => v.id === editVendorId);
+      const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
 
       await updateDoc(doc(db, 'inventoryLogs', editingLog.id), {
         quantityAdded: editQty,
@@ -178,10 +205,24 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
         purchasePrice: editPurchasePrice,
         salePrice: editSalePrice,
         vendorId: editVendorId || null,
-        vendorName: selectedVendor ? selectedVendor.companyName : null,
+        vendorName: vendorDisplayName,
         referenceNumber: editRefNumber.trim() || null,
         updatedAt: serverTimestamp()
       });
+
+      // Synchronize vendor attribution to serial numbers associated with this intake
+      if (Array.isArray(editingLog.serialNumbers) && editingLog.serialNumbers.length > 0) {
+        for (const sn of editingLog.serialNumbers) {
+          const matched = allSerials.find(s => s.serialNumber === sn && s.productId === editingLog.productId);
+          if (matched && matched.id) {
+            await updateDoc(doc(db, 'serialNumbers', matched.id), {
+              vendorId: editVendorId || null,
+              vendorName: vendorDisplayName,
+              updatedAt: serverTimestamp()
+            }).catch(() => {});
+          }
+        }
+      }
 
       toast.success('Transaction log and product stock updated successfully');
       setEditingLog(null);
@@ -293,6 +334,22 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
     }
   };
 
+  const handleUpdateSerialVendorFromModal = async (serialId: string, newVendorId: string) => {
+    try {
+      const v = vendors.find(ven => ven.id === newVendorId);
+      const vName = v ? (v.companyName || v.name || null) : null;
+      await updateDoc(doc(db, 'serialNumbers', serialId), {
+        vendorId: newVendorId || null,
+        vendorName: vName,
+        updatedAt: serverTimestamp()
+      });
+      toast.success('Vendor updated for serial number');
+    } catch (err: any) {
+      console.error('Error updating serial vendor:', err);
+      toast.error('Failed to update vendor for serial number');
+    }
+  };
+
   // Save Product Edit
   const handleSaveProductEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -350,49 +407,153 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
     localStorage.setItem('pos_per_page_inventory', String(val));
   };
 
-  // Map of productId to Vendor Name (resolved from product doc, inventory logs, serial numbers, or vendors list)
-  const productVendorMap = useMemo(() => {
-    const map = new Map<string, string>();
-    const vendorById = new Map<string, string>();
+  // Comprehensive map of productId to Vendor Breakdown & Serial Numbers Attribution
+  const productVendorBreakdownMap = useMemo(() => {
+    const map = new Map<string, ProductVendorBreakdown>();
+    
+    // Quick vendor ID -> Name lookup
+    const vendorNameById = new Map<string, string>();
     vendors.forEach((v) => {
       const name = v.companyName || v.name || '';
-      if (name) vendorById.set(v.id, name);
+      if (name) vendorNameById.set(v.id, name);
+    });
+
+    // Helper map of serialNumber -> log vendor for fast fallback attribution
+    const serialLogVendorMap = new Map<string, { vendorId?: string; vendorName?: string }>();
+    logs.forEach((l) => {
+      if (Array.isArray(l.serialNumbers) && (l.vendorId || l.vendorName)) {
+        l.serialNumbers.forEach((sn: string) => {
+          const key = `${l.productId || ''}:::${String(sn).trim().toLowerCase()}`;
+          if (!serialLogVendorMap.has(key)) {
+            serialLogVendorMap.set(key, {
+              vendorId: l.vendorId,
+              vendorName: l.vendorName || (l.vendorId ? vendorNameById.get(l.vendorId) : undefined)
+            });
+          }
+        });
+      }
     });
 
     products.forEach((p) => {
-      // 1. Direct on product document
-      if ((p as any).vendorName) {
-        map.set(p.id, (p as any).vendorName);
-        return;
+      // Find all serials for this product
+      const productSerials = allSerials.filter((s) => s.productId === p.id);
+      
+      // Group serials by vendor
+      const vendorGroupMap = new Map<string, VendorSerialGroup>();
+
+      const getOrCreateGroup = (vId: string | null, vName?: string): VendorSerialGroup => {
+        const key = vId || 'unassigned';
+        let group = vendorGroupMap.get(key);
+        if (!group) {
+          const resolvedName = vName || (vId ? vendorNameById.get(vId) : null) || (vId ? 'Vendor' : 'Direct / Unassigned');
+          group = {
+            vendorId: vId || null,
+            vendorName: resolvedName,
+            isUnassigned: !vId,
+            availableCount: 0,
+            soldCount: 0,
+            totalCount: 0,
+            availableSerials: [],
+            soldSerials: [],
+            allSerials: []
+          };
+          vendorGroupMap.set(key, group);
+        }
+        return group;
+      };
+
+      // 1. Process all registered serial numbers
+      productSerials.forEach((s) => {
+        const sn = String(s.serialNumber || '').trim();
+        if (!sn) return;
+
+        let vId = s.vendorId || null;
+        let vName = s.vendorName || (vId ? vendorNameById.get(vId) : null);
+
+        // Fallback to log attribution if missing on serial doc
+        if (!vId && !vName) {
+          const key = `${p.id}:::${sn.toLowerCase()}`;
+          const fromLog = serialLogVendorMap.get(key);
+          if (fromLog) {
+            vId = fromLog.vendorId || null;
+            vName = fromLog.vendorName || (vId ? vendorNameById.get(vId) : null);
+          }
+        }
+
+        // Fallback to product doc vendor if single vendor product
+        if (!vId && !vName && (p as any).vendorId) {
+          vId = (p as any).vendorId;
+          vName = (p as any).vendorName || (vId ? vendorNameById.get(vId) : null);
+        }
+
+        const group = getOrCreateGroup(vId, vName || undefined);
+        const isSold = s.status === 'Sold';
+        if (isSold) {
+          group.soldCount++;
+          group.soldSerials.push(sn);
+        } else {
+          group.availableCount++;
+          group.availableSerials.push(sn);
+        }
+        group.totalCount++;
+        group.allSerials.push(sn);
+      });
+
+      // 2. Also incorporate any vendors from inventoryLogs (including manual stock intake)
+      logs.forEach((l) => {
+        if (l.productId === p.id && (l.vendorId || l.vendorName)) {
+          const vId = l.vendorId || null;
+          const vName = l.vendorName || (vId ? vendorNameById.get(vId) : undefined);
+          const group = getOrCreateGroup(vId, vName);
+          // If this was manual non-serialized stock, ensure counts reflect it
+          if (l.isManualStock || !Array.isArray(l.serialNumbers) || l.serialNumbers.length === 0) {
+            group.totalCount += (l.quantityAdded || 0);
+            group.availableCount = Math.max(group.availableCount, Math.min(p.stock || 0, l.quantityAdded || 0));
+          }
+        }
+      });
+
+      // 3. Also incorporate direct vendor on product document if not already present
+      if ((p as any).vendorId) {
+        const vId = (p as any).vendorId;
+        const vName = (p as any).vendorName || vendorNameById.get(vId);
+        getOrCreateGroup(vId, vName);
       }
-      if ((p as any).vendorId && vendorById.has((p as any).vendorId)) {
-        map.set(p.id, vendorById.get((p as any).vendorId)!);
-        return;
+      if (Array.isArray((p as any).vendorIds)) {
+        (p as any).vendorIds.forEach((vId: string) => {
+          if (vId) getOrCreateGroup(vId, vendorNameById.get(vId));
+        });
       }
 
-      // 2. Latest inventory log with vendor
-      const matchedLog = logs.find(
-        (l) => l.productId === p.id && (l.vendorName || (l.vendorId && vendorById.has(l.vendorId)))
-      );
-      if (matchedLog) {
-        const vName = matchedLog.vendorName || (matchedLog.vendorId ? vendorById.get(matchedLog.vendorId) : '');
-        if (vName) {
-          map.set(p.id, vName);
-          return;
-        }
-      }
+      const vendorList = Array.from(vendorGroupMap.values());
+      // Sort: vendors with available count first, then total count, then unassigned
+      vendorList.sort((a, b) => {
+        if (a.isUnassigned && !b.isUnassigned) return 1;
+        if (!a.isUnassigned && b.isUnassigned) return -1;
+        if (b.availableCount !== a.availableCount) return b.availableCount - a.availableCount;
+        return b.totalCount - a.totalCount;
+      });
 
-      // 3. Serial document with vendor
-      const matchedSerial = allSerials.find(
-        (s) => s.productId === p.id && (s.vendorName || (s.vendorId && vendorById.has(s.vendorId)))
-      );
-      if (matchedSerial) {
-        const vName = matchedSerial.vendorName || (matchedSerial.vendorId ? vendorById.get(matchedSerial.vendorId) : '');
-        if (vName) {
-          map.set(p.id, vName);
-          return;
+      const assignedVendors = vendorList.filter((v) => !v.isUnassigned);
+      const allVendorNames: string[] = [];
+      vendorList.forEach((v) => {
+        if (v.vendorName && !v.isUnassigned && !allVendorNames.includes(v.vendorName)) {
+          allVendorNames.push(v.vendorName);
         }
-      }
+      });
+
+      const totalAvailableSerials = vendorList.reduce((acc, v) => acc + v.availableCount, 0);
+      const totalSerials = vendorList.reduce((acc, v) => acc + v.totalCount, 0);
+
+      map.set(p.id, {
+        productId: p.id,
+        vendors: vendorList,
+        allVendorNames,
+        hasMultipleVendors: assignedVendors.length > 1,
+        totalAvailableSerials,
+        totalSerials,
+        primaryVendorName: assignedVendors[0]?.vendorName || vendorList[0]?.vendorName
+      });
     });
 
     return map;
@@ -432,7 +593,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
     return map;
   }, [allSerials, logs]);
 
-  // Search Products by Name, Model, Brand, Category, Vendor Name, and Serial Numbers
+  // Search Products by Name, Model, Brand, Category, Vendor Name(s), and Serial Numbers
   const filteredProducts = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     if (!term) return products;
@@ -446,9 +607,11 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
       if (p.brand && p.brand.toLowerCase().includes(term)) return true;
       // 4. Search by Category
       if (p.category && p.category.toLowerCase().includes(term)) return true;
-      // 5. Search by Vendor Name
-      const vendorName = productVendorMap.get(p.id);
-      if (vendorName && vendorName.toLowerCase().includes(term)) return true;
+      // 5. Search by Vendor Name (matches all vendors who supplied this product)
+      const breakdown = productVendorBreakdownMap.get(p.id);
+      if (breakdown && breakdown.allVendorNames.some(vn => vn.toLowerCase().includes(term))) {
+        return true;
+      }
       // 6. Search by Serial Numbers
       const serials = productSerialsMap.get(p.id);
       if (serials && serials.some((sn) => sn.toLowerCase().includes(term))) {
@@ -457,7 +620,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
 
       return false;
     });
-  }, [products, searchTerm, productVendorMap, productSerialsMap]);
+  }, [products, searchTerm, productVendorBreakdownMap, productSerialsMap]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -624,101 +787,259 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
               <table className="min-w-full divide-y divide-slate-100 table-fixed">
                 <thead className="bg-[#f8faf9] sticky top-0 z-10">
                   <tr>
-                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[28%]">Product Info</th>
-                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[16%]">Vendor Name</th>
-                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[14%]">Stock Level</th>
-                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[14%]">Purchase Price</th>
-                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[14%]">Sale Price</th>
-                    <th scope="col" className="px-6 py-4 text-center text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[14%]">Actions</th>
+                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[26%]">Product Info</th>
+                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[22%]">Vendor Name</th>
+                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[13%]">Stock Level</th>
+                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[13%]">Purchase Price</th>
+                    <th scope="col" className="px-6 py-4 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[13%]">Sale Price</th>
+                    <th scope="col" className="px-6 py-4 text-center text-[10px] font-bold text-slate-500 uppercase tracking-wider w-[13%]">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-slate-100">
                   {paginatedProducts.map((product) => {
-                    const vendorName = productVendorMap.get(product.id);
+                    const breakdown = productVendorBreakdownMap.get(product.id);
                     const matchingSerials = searchTerm.trim() 
                       ? (productSerialsMap.get(product.id) || []).filter(sn => sn.toLowerCase().includes(searchTerm.trim().toLowerCase()))
                       : [];
+                    const hasSerials = (breakdown?.totalSerials || 0) > 0;
+                    const isExpanded = expandedProductSerialsId === product.id;
 
                     return (
-                      <tr key={product.id} className="hover:bg-[#f8faf9] transition-colors">
-                        <td className="px-6 py-4">
-                          <div className="font-bold text-slate-900 text-sm">{product.name}</div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {product.brand} | Model: {product.modelNumber}
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-bold text-[#0a382c] bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded uppercase tracking-wider">
-                              {product.category}
-                            </span>
-                            {matchingSerials.length > 0 && (
-                              <span 
-                                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-emerald-800 bg-emerald-100/90 border border-emerald-300 px-2 py-0.5 rounded-md"
-                                title={`Matched Serial Numbers: ${matchingSerials.join(', ')}`}
-                              >
-                                <Barcode className="w-3 h-3 text-[#0a382c]" />
-                                <span>S/N: {matchingSerials.slice(0, 2).join(', ')}{matchingSerials.length > 2 ? ` +${matchingSerials.length - 2}` : ''}</span>
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4">
-                          {vendorName ? (
-                            <div className="flex items-center gap-2">
-                              <div className="w-6 h-6 rounded-lg bg-emerald-50 text-[#0a382c] border border-emerald-200 flex items-center justify-center font-black text-[11px] shrink-0 uppercase">
-                                {vendorName.charAt(0)}
-                              </div>
-                              <div className="min-w-0">
-                                <span className="font-bold text-slate-800 text-xs block truncate" title={vendorName}>
-                                  {vendorName}
-                                </span>
-                                <span className="text-[10px] text-slate-400 font-medium">
-                                  Supplier
-                                </span>
-                              </div>
+                      <React.Fragment key={product.id}>
+                        <tr className="hover:bg-[#f8faf9] transition-colors">
+                          <td className="px-6 py-4">
+                            <div className="font-bold text-slate-900 text-sm">{product.name}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {product.brand} | Model: {product.modelNumber}
                             </div>
-                          ) : (
-                            <span className="text-slate-400 text-xs font-medium" title="No vendor assigned">—</span>
-                          )}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          {getStockBadge(product.stock || 0)}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-slate-800 font-mono">
-                          PKR {(product.purchasePrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-[#0a382c] font-mono">
-                          PKR {(product.salePrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-center">
-                          <div className="flex items-center justify-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddStock(product)}
-                              className="p-1 text-emerald-800 hover:text-white hover:bg-[#0a382c] rounded-lg transition-all border border-emerald-200 hover:border-transparent cursor-pointer flex items-center gap-1 text-[10px] font-extrabold uppercase px-2 py-1"
-                              title="Quick Add Serialized Stock"
-                            >
-                              <Plus className="w-3 h-3" />
-                              Add
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditProduct(product)}
-                              className="p-1.5 text-slate-500 hover:text-[#0a382c] hover:bg-emerald-50 rounded-lg transition-colors border border-transparent hover:border-emerald-150 cursor-pointer"
-                              title="Edit Product"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteProduct(product.id, product.name)}
-                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-transparent hover:border-rose-150 cursor-pointer"
-                              title="Delete Product"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-bold text-[#0a382c] bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded uppercase tracking-wider">
+                                {product.category}
+                              </span>
+
+                              {hasSerials && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedProductSerialsId(isExpanded ? null : product.id)}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all cursor-pointer ${
+                                    isExpanded
+                                      ? 'bg-[#0a382c] text-white border-transparent shadow-xs'
+                                      : 'bg-emerald-50 text-[#0a382c] border-emerald-200 hover:bg-emerald-100'
+                                  }`}
+                                  title="View serial numbers grouped by vendor"
+                                >
+                                  <Barcode className="w-3 h-3" />
+                                  <span>Serials by Vendor ({breakdown?.totalAvailableSerials || 0})</span>
+                                  {isExpanded ? <ChevronUp className="w-3 h-3 ml-0.5" /> : <ChevronDown className="w-3 h-3 ml-0.5" />}
+                                </button>
+                              )}
+
+                              {matchingSerials.length > 0 && (
+                                <span 
+                                  className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-emerald-800 bg-emerald-100/90 border border-emerald-300 px-2 py-0.5 rounded-md"
+                                  title={`Matched Serial Numbers: ${matchingSerials.join(', ')}`}
+                                >
+                                  <Barcode className="w-3 h-3 text-[#0a382c]" />
+                                  <span>S/N: {matchingSerials.slice(0, 2).join(', ')}{matchingSerials.length > 2 ? ` +${matchingSerials.length - 2}` : ''}</span>
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            {(() => {
+                              if (!breakdown || breakdown.vendors.length === 0) {
+                                return (
+                                  <span className="text-slate-400 text-xs font-medium" title="No vendor assigned">—</span>
+                                );
+                              }
+
+                              // Case A: Exactly 1 Vendor (or single vendor + unassigned)
+                              if (!breakdown.hasMultipleVendors && breakdown.vendors.length === 1) {
+                                const v = breakdown.vendors[0];
+                                return (
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-6 h-6 rounded-lg bg-emerald-50 text-[#0a382c] border border-emerald-200 flex items-center justify-center font-black text-[11px] shrink-0 uppercase">
+                                      {v.vendorName.charAt(0)}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <span className="font-bold text-slate-800 text-xs block truncate" title={v.vendorName}>
+                                        {v.vendorName}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 font-medium">
+                                        {v.availableCount > 0 ? `${v.availableCount} in stock` : 'Supplier'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              // Case B: Multiple Vendors (bought from different vendors)
+                              return (
+                                <div className="flex flex-col gap-1.5 py-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
+                                      <Users className="w-3 h-3 text-blue-600" />
+                                      <span>{breakdown.vendors.length} Vendors</span>
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-col gap-1 max-w-[220px]">
+                                    {breakdown.vendors.map((v) => (
+                                      <div
+                                        key={v.vendorId || 'unassigned'}
+                                        className="flex items-center justify-between gap-1.5 bg-slate-50/90 hover:bg-emerald-50/90 border border-slate-200/90 hover:border-emerald-200 rounded-md px-2 py-0.5 text-xs transition-colors"
+                                        title={`${v.vendorName}: ${v.availableCount} available units in stock${v.availableSerials.length > 0 ? ' (S/N: ' + v.availableSerials.slice(0, 4).join(', ') + (v.availableSerials.length > 4 ? '...' : '') + ')' : ''}`}
+                                      >
+                                        <span className="font-bold text-slate-800 text-[11px] truncate">
+                                          {v.vendorName}
+                                        </span>
+                                        <span className="text-[10px] font-mono font-extrabold text-[#0a382c] bg-emerald-100/90 border border-emerald-300 px-1.5 rounded shrink-0">
+                                          {v.availableCount} {v.availableCount === 1 ? 'unit' : 'units'}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            {getStockBadge(product.stock || 0)}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-slate-800 font-mono">
+                            PKR {(product.purchasePrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-[#0a382c] font-mono">
+                            PKR {(product.salePrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-center">
+                            <div className="flex items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddStock(product)}
+                                className="p-1 text-emerald-800 hover:text-white hover:bg-[#0a382c] rounded-lg transition-all border border-emerald-200 hover:border-transparent cursor-pointer flex items-center gap-1 text-[10px] font-extrabold uppercase px-2 py-1"
+                                title="Quick Add Serialized Stock"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Add
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditProduct(product)}
+                                className="p-1.5 text-slate-500 hover:text-[#0a382c] hover:bg-emerald-50 rounded-lg transition-colors border border-transparent hover:border-emerald-150 cursor-pointer"
+                                title="Edit Product"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(product.id, product.name)}
+                                className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-transparent hover:border-rose-150 cursor-pointer"
+                                title="Delete Product"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+
+                        {/* Accordion Row: Serial Numbers Grouped by Vendor */}
+                        {isExpanded && (
+                          <tr className="bg-slate-50/95 border-b border-emerald-150 animate-in fade-in duration-150">
+                            <td colSpan={6} className="px-6 py-4">
+                              <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-4">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-150">
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#0a382c] shrink-0">
+                                      <Barcode className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                      <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                                        <span>Serial Numbers Grouped by Vendor</span>
+                                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                          {breakdown?.totalAvailableSerials || 0} Available
+                                        </span>
+                                      </h4>
+                                      <p className="text-xs text-slate-500 mt-0.5">
+                                        {product.name} &bull; Model: {product.modelNumber} &bull; Brand: {product.brand}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenAddStock(product)}
+                                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-[#0a382c] hover:bg-[#0d4a3b] px-3 py-1.5 rounded-lg transition-colors shadow-2xs cursor-pointer"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>Add Stock from Vendor</span>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Vendor Cards Grid */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                  {breakdown?.vendors.map((vg) => (
+                                    <div
+                                      key={vg.vendorId || 'unassigned'}
+                                      className="bg-slate-50/80 rounded-xl p-3 border border-slate-200 space-y-2 flex flex-col justify-between"
+                                    >
+                                      <div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <User className="w-3.5 h-3.5 text-[#0a382c] shrink-0" />
+                                            <span className="font-black text-xs text-slate-900 truncate" title={vg.vendorName}>
+                                              {vg.vendorName}
+                                            </span>
+                                          </div>
+                                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                                            {vg.availableCount} Available
+                                          </span>
+                                        </div>
+                                        {vg.soldCount > 0 && (
+                                          <p className="text-[10px] text-slate-400 font-medium mt-0.5">
+                                            {vg.soldCount} sold ({vg.totalCount} total)
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      {/* Available Serials */}
+                                      <div className="space-y-1.5 pt-2 border-t border-slate-200/60">
+                                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                                          Serial Numbers:
+                                        </span>
+                                        {vg.availableSerials.length > 0 ? (
+                                          <div className="flex flex-wrap gap-1 max-h-36 overflow-y-auto p-1 bg-white rounded-lg border border-slate-200/80">
+                                            {vg.availableSerials.map((sn) => (
+                                              <span
+                                                key={sn}
+                                                className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-slate-800 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 px-2 py-0.5 rounded transition-colors group"
+                                                title={`Serial: ${sn} (Vendor: ${vg.vendorName})`}
+                                              >
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                                <span>{sn}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleCopySerial(sn)}
+                                                  className="opacity-0 group-hover:opacity-100 hover:text-emerald-700 text-slate-400 transition-opacity ml-0.5 cursor-pointer"
+                                                  title="Copy serial"
+                                                >
+                                                  <Copy className="w-2.5 h-2.5" />
+                                                </button>
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          <p className="text-[11px] text-slate-400 italic">No available serials in stock</p>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -1055,9 +1376,13 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
       {editingProduct && (() => {
         const availableSerials = editProductSerials.filter(s => s.status === 'Available');
         const soldSerials = editProductSerials.filter(s => s.status === 'Sold');
-        const filteredAvailableSerials = availableSerials.filter(s =>
-          s.serialNumber.toLowerCase().includes(serialSearchTerm.toLowerCase())
-        );
+        const filteredAvailableSerials = availableSerials.filter(s => {
+          const matchesSearch = s.serialNumber.toLowerCase().includes(serialSearchTerm.toLowerCase());
+          if (!matchesSearch) return false;
+          if (modalVendorFilter === 'all') return true;
+          if (modalVendorFilter === 'unassigned') return !(s as any).vendorId;
+          return (s as any).vendorId === modalVendorFilter;
+        });
 
         return (
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -1271,9 +1596,33 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
                     )}
                   </div>
 
-                  {/* Filter / Search Serial Numbers */}
-                  {availableSerials.length > 4 && (
-                    <div className="relative">
+                  {/* Filter & Search Serial Numbers */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    {vendors.length > 0 && availableSerials.length > 0 && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Filter className="w-3.5 h-3.5 text-slate-400" />
+                        <select
+                          value={modalVendorFilter}
+                          onChange={(e) => setModalVendorFilter(e.target.value)}
+                          className="text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-800 focus:bg-white cursor-pointer"
+                        >
+                          <option value="all">All Vendors ({availableSerials.length})</option>
+                          {vendors.map((v) => {
+                            const count = availableSerials.filter((s: any) => s.vendorId === v.id).length;
+                            return (
+                              <option key={v.id} value={v.id}>
+                                {v.companyName || v.name} ({count})
+                              </option>
+                            );
+                          })}
+                          <option value="unassigned">
+                            Unassigned ({availableSerials.filter((s: any) => !s.vendorId).length})
+                          </option>
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="relative flex-1">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
                       <input
                         type="text"
@@ -1283,7 +1632,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
                         className="glass-input block w-full pl-8 pr-3 py-1.5 rounded-xl text-xs font-mono text-slate-800 bg-slate-50 focus:bg-white"
                       />
                     </div>
-                  )}
+                  </div>
 
                   {/* Serial Numbers Grid */}
                   {loadingEditProductSerials ? (
@@ -1292,36 +1641,56 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
                       <span className="text-xs text-slate-500 font-bold ml-2">Loading serial numbers...</span>
                     </div>
                   ) : filteredAvailableSerials.length > 0 ? (
-                    <div className="max-h-56 overflow-y-auto p-3 bg-slate-50/70 border border-slate-200 rounded-xl">
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div className="max-h-64 overflow-y-auto p-3 bg-slate-50/70 border border-slate-200 rounded-xl">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                         {filteredAvailableSerials.map((sn, idx) => (
                           <div
                             key={sn.id || idx}
-                            className="group bg-white border border-slate-200/90 hover:border-emerald-300 rounded-lg p-2 flex items-center justify-between text-xs transition-all shadow-2xs"
+                            className="group bg-white border border-slate-200/90 hover:border-emerald-300 rounded-lg p-2 flex flex-col justify-between text-xs transition-all shadow-2xs gap-1.5"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0 pr-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                              <span className="font-mono font-bold text-slate-800 truncate" title={sn.serialNumber}>
-                                {sn.serialNumber}
-                              </span>
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0 pr-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                                <span className="font-mono font-bold text-slate-800 truncate" title={sn.serialNumber}>
+                                  {sn.serialNumber}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopySerial(sn.serialNumber)}
+                                  className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded transition-colors cursor-pointer"
+                                  title="Copy serial number"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSerialFromModal(sn.id, sn.serialNumber)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                  title="Remove serial number"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleCopySerial(sn.serialNumber)}
-                                className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded transition-colors cursor-pointer"
-                                title="Copy serial number"
+                            
+                            {/* Vendor Attribution Selector */}
+                            <div className="flex items-center gap-1 pt-1 border-t border-slate-100">
+                              <User className="w-3 h-3 text-slate-400 shrink-0" />
+                              <select
+                                value={(sn as any).vendorId || ''}
+                                onChange={(e) => handleUpdateSerialVendorFromModal(sn.id, e.target.value)}
+                                className="text-[10px] font-bold bg-slate-50 hover:bg-emerald-50 border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 w-full truncate cursor-pointer"
+                                title="Vendor who supplied this serial number (click to change)"
                               >
-                                <Copy className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSerialFromModal(sn.id, sn.serialNumber)}
-                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                                title="Remove serial number"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                                <option value="">No Vendor Assigned</option>
+                                {vendors.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.companyName || v.name}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
                           </div>
                         ))}
@@ -1329,7 +1698,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
                     </div>
                   ) : availableSerials.length > 0 ? (
                     <div className="text-center py-6 bg-slate-50/70 rounded-xl border border-slate-200 text-slate-500 text-xs">
-                      No serial numbers match "{serialSearchTerm}".
+                      No serial numbers match the current filter or search.
                     </div>
                   ) : (
                     <div className="p-4 bg-emerald-50/40 border border-emerald-100 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">

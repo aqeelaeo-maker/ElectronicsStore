@@ -57,7 +57,28 @@ export function registerServiceWorker() {
     notifyPwaListeners();
   });
 
-  // Register Service Worker if supported
+  // In development mode (Vite dev server), NEVER register service worker,
+  // and actively unregister any existing service worker and purge caches
+  // to avoid caching stale dev chunks and breaking React hooks.
+  if (import.meta.env.DEV) {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const reg of registrations) {
+          reg.unregister();
+        }
+      });
+    }
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      caches.keys().then((keys) => {
+        for (const key of keys) {
+          caches.delete(key);
+        }
+      });
+    }
+    return;
+  }
+
+  // Register Service Worker in production if supported
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker

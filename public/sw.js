@@ -1,5 +1,5 @@
-const CACHE_NAME = 'inventory-pos-v1';
-const DYNAMIC_CACHE = 'inventory-pos-dynamic-v1';
+const CACHE_NAME = 'inventory-pos-v2';
+const DYNAMIC_CACHE = 'inventory-pos-dynamic-v2';
 
 const STATIC_ASSETS = [
   '/',
@@ -16,17 +16,16 @@ const STATIC_ASSETS = [
 
 // Install event - Pre-cache essential app shell assets
 self.addEventListener('install', (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       console.log('[SW] Pre-caching offline app shell');
       return cache.addAll(STATIC_ASSETS);
-    }).then(() => {
-      return self.skipWaiting();
-    })
+    }).catch(() => {})
   );
 });
 
-// Activate event - Clean up old caches
+// Activate event - Clean up old caches immediately
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
@@ -51,6 +50,20 @@ self.addEventListener('fetch', (event) => {
 
   // Skip chrome-extension or non-GET requests
   if (req.method !== 'GET' || url.protocol.startsWith('chrome-extension')) {
+    return;
+  }
+
+  // CRITICAL: NEVER cache or intercept Vite dev server requests, node_modules, HMR, or Vite pre-bundled deps!
+  if (
+    url.hostname.includes('ais-dev-') ||
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.pathname.includes('/node_modules/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.searchParams.has('v') ||
+    url.searchParams.has('t')
+  ) {
     return;
   }
 
@@ -85,7 +98,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static Assets (JS, CSS, Images, Fonts) - Cache First with Network Fallback & Dynamic Cache Update
+  // JavaScript Scripts - Network First with Cache Fallback for offline (prevents stale chunk mismatches in React)
+  if (req.destination === 'script' || url.pathname.endsWith('.js')) {
+    event.respondWith(
+      fetch(req)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+            const resClone = networkResponse.clone();
+            caches.open(DYNAMIC_CACHE).then((cache) => cache.put(req, resClone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Other Static Assets (Images, Fonts, CSS) - Cache First with Network Fallback & Dynamic Cache Update
   event.respondWith(
     caches.match(req).then((cachedResponse) => {
       if (cachedResponse) {

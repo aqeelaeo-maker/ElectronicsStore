@@ -848,6 +848,8 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
             const existingDoc = allStoreSerials.find(s => s.serialNumber.toLowerCase() === sn.toLowerCase());
             const isForced = forceAddedSerials.has(sn);
 
+            const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
+
             if (existingDoc && existingDoc.id) {
               const serialDocRef = doc(db, 'serialNumbers', existingDoc.id);
               batch.set(serialDocRef, {
@@ -861,7 +863,7 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
                 purchasePrice: purchasePriceInput,
                 salePrice: salePriceInput,
                 vendorId: selectedVendorId || null,
-                vendorName: selectedVendor?.companyName || null,
+                vendorName: vendorDisplayName,
                 referenceNumber: referenceNumber.trim() || null,
                 forcedRestock: isForced,
                 updatedAt: serverTimestamp()
@@ -879,7 +881,7 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
                 purchasePrice: purchasePriceInput,
                 salePrice: salePriceInput,
                 vendorId: selectedVendorId || null,
-                vendorName: selectedVendor?.companyName || null,
+                vendorName: vendorDisplayName,
                 referenceNumber: referenceNumber.trim() || null,
                 forcedRestock: isForced,
                 createdAt: serverTimestamp()
@@ -890,11 +892,30 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
           // In first batch, also update product doc, vendor balance & payments, and add inventory log
           if (i === 0) {
             const productRef = doc(db, 'products', selectedProduct.id);
+            const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
+            const currentVendorIds: string[] = Array.isArray((selectedProduct as any).vendorIds)
+              ? [...(selectedProduct as any).vendorIds]
+              : ((selectedProduct as any).vendorId ? [(selectedProduct as any).vendorId] : []);
+            if (selectedVendorId && !currentVendorIds.includes(selectedVendorId)) {
+              currentVendorIds.push(selectedVendorId);
+            }
+            const currentVendorNames: string[] = Array.isArray((selectedProduct as any).vendorNames)
+              ? [...(selectedProduct as any).vendorNames]
+              : ((selectedProduct as any).vendorName ? [(selectedProduct as any).vendorName] : []);
+            if (vendorDisplayName && !currentVendorNames.includes(vendorDisplayName)) {
+              currentVendorNames.push(vendorDisplayName);
+            }
+
             batch.update(productRef, {
               stock: newStock,
               purchasePrice: purchasePriceInput,
               salePrice: salePriceInput,
-              ...(selectedVendorId ? { vendorId: selectedVendorId, vendorName: selectedVendor?.companyName || null } : {}),
+              ...(selectedVendorId ? { 
+                vendorId: selectedVendorId, 
+                vendorName: vendorDisplayName,
+                vendorIds: currentVendorIds,
+                vendorNames: currentVendorNames
+              } : {}),
               updatedAt: serverTimestamp()
             });
 
@@ -916,7 +937,7 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
               purchasePrice: purchasePriceInput,
               salePrice: salePriceInput,
               vendorId: selectedVendorId || null,
-              vendorName: selectedVendor?.companyName || null,
+              vendorName: vendorDisplayName,
               referenceNumber: referenceNumber.trim() || null,
               totalCost: totalBatchCost,
               paymentDone: actualPaymentDone,
@@ -942,11 +963,30 @@ export default function AddInventoryStock({ onBack, initialProduct }: AddInvento
         // Direct manual quantity stock intake for non-piece units (meter, kg, liter, etc.)
         const batch = writeBatch(db);
         const productRef = doc(db, 'products', selectedProduct.id);
+        const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
+        const currentVendorIds: string[] = Array.isArray((selectedProduct as any).vendorIds)
+          ? [...(selectedProduct as any).vendorIds]
+          : ((selectedProduct as any).vendorId ? [(selectedProduct as any).vendorId] : []);
+        if (selectedVendorId && !currentVendorIds.includes(selectedVendorId)) {
+          currentVendorIds.push(selectedVendorId);
+        }
+        const currentVendorNames: string[] = Array.isArray((selectedProduct as any).vendorNames)
+          ? [...(selectedProduct as any).vendorNames]
+          : ((selectedProduct as any).vendorName ? [(selectedProduct as any).vendorName] : []);
+        if (vendorDisplayName && !currentVendorNames.includes(vendorDisplayName)) {
+          currentVendorNames.push(vendorDisplayName);
+        }
+
         batch.update(productRef, {
           stock: newStock,
           purchasePrice: purchasePriceInput,
           salePrice: salePriceInput,
-          ...(selectedVendorId ? { vendorId: selectedVendorId, vendorName: selectedVendor?.companyName || null } : {}),
+          ...(selectedVendorId ? { 
+            vendorId: selectedVendorId, 
+            vendorName: vendorDisplayName,
+            vendorIds: currentVendorIds,
+            vendorNames: currentVendorNames
+          } : {}),
           updatedAt: serverTimestamp()
         });
 

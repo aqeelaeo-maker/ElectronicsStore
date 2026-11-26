@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { collection, addDoc, serverTimestamp, query, orderBy, onSnapshot, where, doc, deleteDoc, getDocs, updateDoc, increment } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { Search, Plus, Trash2, Hash, AlertCircle, Zap } from 'lucide-react';
+import { Search, Plus, Trash2, Hash, AlertCircle, Zap, User, Filter } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { useDataStore } from '../lib/dataStore';
@@ -22,6 +22,8 @@ interface SerialNumber {
   productId: string;
   serialNumber: string;
   status: 'Available' | 'Sold';
+  vendorId?: string | null;
+  vendorName?: string | null;
   createdAt: any;
 }
 
@@ -30,6 +32,7 @@ export default function SerialNumbers() {
   
   // Instant persistent reactive data from useDataStore
   const products = useDataStore((s) => s.products);
+  const vendors = useDataStore((s) => s.vendors);
   const loadingProducts = useDataStore((s) => !s.productsLoaded);
 
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -37,6 +40,8 @@ export default function SerialNumbers() {
   const [loadingSerials, setLoadingSerials] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [newSerialNumber, setNewSerialNumber] = useState('');
+  const [selectedVendorId, setSelectedVendorId] = useState<string>('');
+  const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [addingSerial, setAddingSerial] = useState(false);
   const [duplicateConflict, setDuplicateConflict] = useState<{ serial: string; docId?: string; reason: string } | null>(null);
 
@@ -76,6 +81,22 @@ export default function SerialNumbers() {
     
     return () => unsubscribe();
   }, [selectedProduct, storeId]);
+
+  const handleUpdateSerialVendor = async (serialId: string, newVendorId: string) => {
+    try {
+      const v = vendors.find(ven => ven.id === newVendorId);
+      const vName = v ? (v.companyName || v.name || null) : null;
+      await updateDoc(doc(db, 'serialNumbers', serialId), {
+        vendorId: newVendorId || null,
+        vendorName: vName,
+        updatedAt: serverTimestamp()
+      });
+      toast.success('Vendor updated for serial number');
+    } catch (err: any) {
+      console.error('Error updating serial vendor:', err);
+      toast.error('Failed to update vendor for serial number');
+    }
+  };
 
   const handleAddSerialNumber = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,11 +146,19 @@ export default function SerialNumbers() {
         return;
       }
 
+      const selectedVendor = vendors.find(v => v.id === selectedVendorId);
+      const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
+
       await addDoc(collection(db, 'serialNumbers'), {
         productId: selectedProduct.id,
+        productName: selectedProduct.name,
+        productBrand: selectedProduct.brand,
+        productModelNumber: selectedProduct.modelNumber,
         storeId,
         serialNumber: newSerialNumber.trim(),
         status: 'Available',
+        vendorId: selectedVendorId || null,
+        vendorName: vendorDisplayName,
         createdAt: serverTimestamp(),
       });
       
@@ -158,19 +187,32 @@ export default function SerialNumbers() {
 
     setAddingSerial(true);
     try {
+      const selectedVendor = vendors.find(v => v.id === selectedVendorId);
+      const vendorDisplayName = selectedVendor ? (selectedVendor.companyName || selectedVendor.name || null) : null;
+
       if (existingDocId) {
         await updateDoc(doc(db, 'serialNumbers', existingDocId), {
           productId: selectedProduct.id,
+          productName: selectedProduct.name,
+          productBrand: selectedProduct.brand,
+          productModelNumber: selectedProduct.modelNumber,
           serialNumber: serialToForce,
           status: 'Available',
+          vendorId: selectedVendorId || null,
+          vendorName: vendorDisplayName,
           updatedAt: serverTimestamp()
         });
       } else {
         await addDoc(collection(db, 'serialNumbers'), {
           productId: selectedProduct.id,
+          productName: selectedProduct.name,
+          productBrand: selectedProduct.brand,
+          productModelNumber: selectedProduct.modelNumber,
           storeId,
           serialNumber: serialToForce,
           status: 'Available',
+          vendorId: selectedVendorId || null,
+          vendorName: vendorDisplayName,
           createdAt: serverTimestamp()
         });
       }
@@ -325,8 +367,8 @@ export default function SerialNumbers() {
                 </div>
               )}
 
-              <div className="p-4 border-b border-slate-150 bg-white">
-                <form onSubmit={handleAddSerialNumber} className="flex gap-2">
+              <div className="p-4 border-b border-slate-150 bg-white space-y-3">
+                <form onSubmit={handleAddSerialNumber} className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     placeholder="Enter new serial number..."
@@ -335,24 +377,39 @@ export default function SerialNumbers() {
                     onChange={(e) => setNewSerialNumber(e.target.value)}
                     required
                   />
-                  <button
-                    type="submit"
-                    disabled={addingSerial || !newSerialNumber.trim()}
-                    className="flex items-center px-4 py-2 bg-[#0a382c] hover:bg-[#0d4a3b] text-white rounded-xl transition-all text-xs font-bold disabled:opacity-50 shadow-md shadow-emerald-950/10 whitespace-nowrap cursor-pointer"
+                  <select
+                    className="glass-input block w-full sm:w-48 rounded-xl py-2 px-3 text-xs font-semibold text-slate-800"
+                    value={selectedVendorId}
+                    onChange={(e) => setSelectedVendorId(e.target.value)}
+                    title="Vendor from whom this serial number was bought"
                   >
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    disabled={addingSerial || !newSerialNumber.trim()}
-                    onClick={() => handleForceAddSerialNumber(newSerialNumber.trim(), duplicateConflict?.docId)}
-                    className="flex items-center px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-all text-xs font-black disabled:opacity-50 shadow-xs whitespace-nowrap cursor-pointer"
-                    title="Add stock manually by force (bypasses 'Already registered' error)"
-                  >
-                    <Zap className="w-4 h-4 mr-1.5" />
-                    Force Add
-                  </button>
+                    <option value="">-- No Vendor / Direct --</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.companyName || v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={addingSerial || !newSerialNumber.trim()}
+                      className="flex items-center px-4 py-2 bg-[#0a382c] hover:bg-[#0d4a3b] text-white rounded-xl transition-all text-xs font-bold disabled:opacity-50 shadow-md shadow-emerald-950/10 whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 mr-1.5" />
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      disabled={addingSerial || !newSerialNumber.trim()}
+                      onClick={() => handleForceAddSerialNumber(newSerialNumber.trim(), duplicateConflict?.docId)}
+                      className="flex items-center px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-all text-xs font-black disabled:opacity-50 shadow-xs whitespace-nowrap cursor-pointer"
+                      title="Add stock manually by force (bypasses 'Already registered' error)"
+                    >
+                      <Zap className="w-4 h-4 mr-1.5" />
+                      Force Add
+                    </button>
+                  </div>
                 </form>
 
                 {duplicateConflict && (
@@ -379,6 +436,31 @@ export default function SerialNumbers() {
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 bg-white">
+                {vendors.length > 0 && serialNumbers.length > 0 && (
+                  <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
+                    <Filter className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="text-xs font-bold text-slate-500">Filter by Vendor:</span>
+                    <select
+                      value={vendorFilter}
+                      onChange={(e) => setVendorFilter(e.target.value)}
+                      className="text-xs font-bold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-slate-800 focus:bg-white cursor-pointer"
+                    >
+                      <option value="all">All Vendors ({serialNumbers.length})</option>
+                      {vendors.map((v) => {
+                        const count = serialNumbers.filter(s => s.vendorId === v.id).length;
+                        return (
+                          <option key={v.id} value={v.id}>
+                            {v.companyName || v.name} ({count})
+                          </option>
+                        );
+                      })}
+                      <option value="unassigned">
+                        Unassigned ({serialNumbers.filter(s => !s.vendorId).length})
+                      </option>
+                    </select>
+                  </div>
+                )}
+
                 {loadingSerials ? (
                   <div className="flex justify-center p-8">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#0a382c]"></div>
@@ -396,6 +478,9 @@ export default function SerialNumbers() {
                             Serial Number
                           </th>
                           <th scope="col" className="px-6 py-3 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                            Vendor / Supplier
+                          </th>
+                          <th scope="col" className="px-6 py-3 text-left text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                             Status
                           </th>
                           <th scope="col" className="px-6 py-3 text-right text-[10px] font-bold text-slate-500 uppercase tracking-wider">
@@ -404,16 +489,37 @@ export default function SerialNumbers() {
                         </tr>
                       </thead>
                       <tbody className="bg-white divide-y divide-slate-100">
-                        {serialNumbers.map((sn) => (
+                        {serialNumbers
+                          .filter((sn) => {
+                            if (vendorFilter === 'all') return true;
+                            if (vendorFilter === 'unassigned') return !sn.vendorId;
+                            return sn.vendorId === vendorFilter;
+                          })
+                          .map((sn) => (
                           <tr key={sn.id} className="hover:bg-[#f8faf9] transition-colors">
                             <td className="px-6 py-4 whitespace-nowrap">
                               <div className="text-sm font-bold text-slate-800 font-mono tracking-wider">{sn.serialNumber}</div>
                             </td>
                             <td className="px-6 py-4 whitespace-nowrap">
+                              <select
+                                value={sn.vendorId || ''}
+                                onChange={(e) => handleUpdateSerialVendor(sn.id, e.target.value)}
+                                className="text-xs font-bold bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 rounded-lg px-2.5 py-1 text-slate-800 transition-colors cursor-pointer"
+                                title="Set or change vendor for this serial number"
+                              >
+                                <option value="">No Vendor Assigned</option>
+                                {vendors.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.companyName || v.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-6 py-4 whitespace-nowrap">
                               <span className={`px-2.5 py-1 inline-flex text-[9px] font-black uppercase tracking-wider rounded-full ${
                                 sn.status === 'Available' 
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-150' 
-                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                   ? 'bg-emerald-50 text-emerald-800 border border-emerald-150' 
+                                   : 'bg-slate-100 text-slate-600 border border-slate-200'
                               }`}>
                                 {sn.status}
                               </span>
