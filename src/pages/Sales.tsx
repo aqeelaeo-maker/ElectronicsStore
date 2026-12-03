@@ -46,12 +46,13 @@ import {
   ShieldCheck,
   Tag,
   Calculator,
-  Download
+  Download,
+  Lock
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { useDataStore, compareSalesDescending } from '../lib/dataStore';
+import { useDataStore, compareSalesDescending, parseInvoiceNumberInfo } from '../lib/dataStore';
 import BarcodeScannerModal, { playScanBeep } from '../components/BarcodeScannerModal';
 import SalesReturnModal, { printReturnReceipt, downloadReturnReceiptPdf, SaleReturnRecord } from '../components/SalesReturnModal';
 import { Pagination } from '../components/Pagination';
@@ -279,18 +280,51 @@ export default function Sales() {
   const getNextInvoiceNumber = () => {
     const currentYear = new Date().getFullYear();
     let maxSeq = 0;
-    sales.forEach(s => {
-      if (s.invoiceNo) {
-        const match = s.invoiceNo.match(new RegExp(`INV-${currentYear}-(\\d+)`, 'i'));
+
+    // Gather all known sales records from state, persistent dataStore, and offline backup
+    const allKnownSales: any[] = [
+      ...(sales || []),
+      ...(useDataStore.getState().sales || [])
+    ];
+    try {
+      const backupRaw = localStorage.getItem('app_offline_sales_backup');
+      if (backupRaw) {
+        const parsed = JSON.parse(backupRaw);
+        if (Array.isArray(parsed)) allKnownSales.push(...parsed);
+      }
+    } catch {}
+
+    const existingNumbers = new Set<string>();
+
+    allKnownSales.forEach(s => {
+      if (s && s.invoiceNo) {
+        const invStr = String(s.invoiceNo).trim();
+        existingNumbers.add(invStr.toUpperCase());
+
+        // Extract sequence number for current year
+        const match = invStr.match(new RegExp(`^INV-${currentYear}-(\\d+)$`, 'i'));
         if (match) {
           const num = parseInt(match[1], 10);
           if (!isNaN(num) && num > maxSeq) {
             maxSeq = num;
           }
+        } else {
+          const info = parseInvoiceNumberInfo(invStr);
+          if (info.year === currentYear && info.seq > maxSeq) {
+            maxSeq = info.seq;
+          }
         }
       }
     });
-    const nextSeq = Math.max(sales.length + 1, maxSeq + 1);
+
+    // Strictly maximum sequence number + 1
+    let nextSeq = maxSeq + 1;
+
+    // Guarantee that no duplicate number can ever be produced
+    while (existingNumbers.has(`INV-${currentYear}-${String(nextSeq).padStart(4, '0')}`)) {
+      nextSeq++;
+    }
+
     const paddedSeq = String(nextSeq).padStart(4, '0');
     return `INV-${currentYear}-${paddedSeq}`;
   };
@@ -301,6 +335,7 @@ export default function Sales() {
       const quote = (location.state as any).fromQuotation;
       setSourceQuotationId(quote.id);
       setEditingSale(null);
+      setInvoiceNumber(getNextInvoiceNumber());
 
       // Pre-fill customer
       if (quote.customerId && customers.some(c => c.id === quote.customerId)) {
@@ -1411,14 +1446,36 @@ export default function Sales() {
 
     setSaving(true);
     
-    // Determine Invoice Number
+    // Determine Invoice Number (strictly no duplicates, maxSeq + 1)
     let invoiceNo = '';
-    if (invoiceNumber && invoiceNumber.trim()) {
-      invoiceNo = invoiceNumber.trim();
-    } else if (editingSale) {
+    if (editingSale) {
       invoiceNo = editingSale.invoiceNo;
     } else {
-      invoiceNo = getNextInvoiceNumber();
+      const allKnownSales: any[] = [
+        ...(sales || []),
+        ...(useDataStore.getState().sales || [])
+      ];
+      try {
+        const backupRaw = localStorage.getItem('app_offline_sales_backup');
+        if (backupRaw) {
+          const parsed = JSON.parse(backupRaw);
+          if (Array.isArray(parsed)) allKnownSales.push(...parsed);
+        }
+      } catch {}
+
+      const existingNumbers = new Set<string>();
+      allKnownSales.forEach(s => {
+        if (s && s.invoiceNo) {
+          existingNumbers.add(String(s.invoiceNo).trim().toUpperCase());
+        }
+      });
+
+      const candidate = invoiceNumber && invoiceNumber.trim() ? invoiceNumber.trim() : getNextInvoiceNumber();
+      if (candidate && !existingNumbers.has(candidate.toUpperCase())) {
+        invoiceNo = candidate;
+      } else {
+        invoiceNo = getNextInvoiceNumber();
+      }
     }
 
     const saleDate = invoiceDate ? new Date(invoiceDate).toISOString() : (editingSale ? editingSale.date : new Date().toISOString());
@@ -2696,7 +2753,7 @@ export default function Sales() {
   };
 
   if (showModal) {
-    const currentInvoiceNo = invoiceNumber.trim() || (editingSale?.invoiceNo || getNextInvoiceNumber());
+    const currentInvoiceNo = editingSale ? editingSale.invoiceNo : (invoiceNumber.trim() || getNextInvoiceNumber());
     const matchedBank = paymentMode === 'Online'
       ? storeDetails.bankAccounts?.find(b => b.accountNumber === selectedBankAccNumber)
       : null;
@@ -2853,19 +2910,31 @@ export default function Sales() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5 items-start">
                     {/* Invoice Number */}
                     <div className="lg:col-span-2 space-y-1">
-                      <label htmlFor="invoiceNumberInput" className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                        <Hash className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Invoice No</span>
-                      </label>
-                      <input
-                        id="invoiceNumberInput"
-                        type="text"
-                        required
-                        className="glass-input block w-full rounded-xl py-2 px-3 text-xs font-mono font-bold text-slate-900 bg-white border border-slate-200 focus:border-[#0a382c]"
-                        value={invoiceNumber || (editingSale ? editingSale.invoiceNo : getNextInvoiceNumber())}
-                        onChange={(e) => setInvoiceNumber(e.target.value)}
-                        placeholder="e.g. INV-2026-0001"
-                      />
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="invoiceNumberInput" className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                          <Hash className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Invoice No</span>
+                        </label>
+                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded shadow-2xs">
+                          <Lock className="w-2.5 h-2.5 text-emerald-700" /> Auto
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="invoiceNumberInput"
+                          type="text"
+                          readOnly
+                          tabIndex={-1}
+                          required
+                          className="glass-input block w-full rounded-xl py-2 pl-3 pr-8 text-xs font-mono font-bold text-slate-800 bg-slate-100/90 border border-slate-200 cursor-not-allowed select-none focus:outline-none focus:ring-0 focus:border-slate-300"
+                          value={invoiceNumber || (editingSale ? editingSale.invoiceNo : getNextInvoiceNumber())}
+                          placeholder="e.g. INV-2026-0001"
+                          title="Invoice number is automatically generated as maximum number + 1 and is readonly."
+                        />
+                        <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none text-slate-400">
+                          <Lock className="w-3.5 h-3.5" />
+                        </div>
+                      </div>
                     </div>
 
                     {/* Invoice Date */}

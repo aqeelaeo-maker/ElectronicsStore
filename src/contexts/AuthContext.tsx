@@ -290,6 +290,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!storeId) return;
 
+    // In unauthenticated mode (e.g. before Google Auth login or during initial load),
+    // load configured store users from local cache or defaults without making unauthorized Firestore requests
+    if (!user) {
+      try {
+        const cached = localStorage.getItem('app_store_users');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setStoreUsers(parsed);
+            const savedUserId = localStorage.getItem('app_active_user_id');
+            const matched = parsed.find((u: StoreUser) => u.id === savedUserId) 
+              || parsed.find((u: StoreUser) => u.role === activeRole)
+              || parsed[0];
+            if (matched) setActiveUser(matched);
+            return;
+          }
+        }
+      } catch {}
+      setStoreUsers(DEFAULT_STORE_USERS);
+      const matched = DEFAULT_STORE_USERS.find(u => u.role === activeRole) || DEFAULT_STORE_USERS[0];
+      setActiveUser(matched);
+      return;
+    }
+
     const storeRef = doc(db, 'stores', storeId);
     const unsubscribe = onSnapshot(storeRef, (docSnap) => {
       if (docSnap.exists()) {
@@ -340,11 +364,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
     }, (err) => {
-      console.error('Error listening to store users:', err);
+      console.warn('Store users sync notice (using local store users):', err?.message || err);
+      try {
+        const cached = localStorage.getItem('app_store_users');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setStoreUsers(parsed);
+          }
+        }
+      } catch {}
     });
 
     return () => unsubscribe();
-  }, [storeId, activeRole, sessionUser]);
+  }, [storeId, user, activeRole, sessionUser]);
 
   const switchActiveRole = (newRole: UserRole, profile?: StoreUser) => {
     setActiveRole(newRole);

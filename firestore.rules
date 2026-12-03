@@ -15,7 +15,11 @@ service cloud.firestore {
 
     // Helper to check if a user is the owner of a document based on storeId
     function isStoreOwner(storeId) {
-      return isAuthenticated() && (request.auth.uid == storeId || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.storeId == storeId);
+      return isAuthenticated() && (
+        request.auth.uid == storeId || 
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('storeId', '') == storeId)
+      );
     }
 
     // Rules for the users collection
@@ -30,7 +34,8 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
     match /stores/{storeId} {
-      allow read, write: if isSuperAdmin() || isStoreOwner(storeId);
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin() || isStoreOwner(storeId);
     }
     match /products/{document=**} {
       allow read, update, delete: if isSuperAdmin() || (isAuthenticated() && isStoreOwner(resource.data.storeId));
