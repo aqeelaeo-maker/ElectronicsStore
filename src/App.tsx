@@ -17,6 +17,7 @@ import Quotations from './pages/Quotations';
 import Settings from './pages/Settings';
 import SerialNumbers from './pages/SerialNumbers';
 import Inventory from './pages/Inventory';
+import Trash from './pages/Trash';
 
 const PageLoadingFallback = () => (
   <div className="w-full h-full min-h-[300px] flex items-center justify-center p-6">
@@ -147,6 +148,7 @@ export default function App() {
               <Route path="quotations" element={<Quotations />} />
               <Route path="products" element={<Products />} />
               <Route path="customers" element={<Customers />} />
+              <Route path="trash" element={<Trash />} />
 
               {/* Admin-only routes */}
               <Route path="serials" element={<AdminRoute><SerialNumbers /></AdminRoute>} />

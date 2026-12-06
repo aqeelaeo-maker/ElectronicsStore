@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDataStore } from '../lib/dataStore';
 import CustomerLedgerView from '../components/CustomerLedgerView';
 import { Pagination } from '../components/Pagination';
+import { moveToTrash } from '../lib/trashService';
 
 interface Customer {
   id: string;
@@ -24,7 +25,7 @@ interface Customer {
 }
 
 export default function Customers() {
-  const { storeId, role } = useAuth();
+  const { user, storeId, role } = useAuth();
   
   // Instant persistent reactive data from useDataStore
   const customers = useDataStore((s) => s.customers);
@@ -197,8 +198,34 @@ export default function Customers() {
   const handleDeleteCustomer = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this customer?')) {
       try {
+        const customer = customers.find(c => c.id === id);
+        if (customer) {
+          const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+          await moveToTrash({
+            collectionName: 'customers',
+            originalId: id,
+            data: customer,
+            title: customer.name,
+            subtitle: `Phone: ${customer.mobile || 'N/A'} • City: ${customer.city || 'N/A'} • Balance: PKR ${(customer.balance || 0).toLocaleString()}`,
+            itemType: 'Customer',
+            storeId: effectiveStoreId,
+            user: {
+              uid: user?.uid,
+              email: user?.email || '',
+              name: user?.displayName || user?.email || 'User',
+              role
+            },
+            meta: {
+              customerName: customer.name,
+              phone: customer.mobile,
+              city: customer.city,
+              balance: customer.balance
+            }
+          });
+        }
+
         await deleteDoc(doc(db, 'customers', id));
-        toast.success('Customer deleted successfully');
+        toast.success(`Customer "${customer?.name || 'Customer'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting customer:', error);
         toast.error('Failed to delete customer');

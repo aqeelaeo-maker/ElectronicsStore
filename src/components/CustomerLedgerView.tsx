@@ -46,6 +46,7 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
 import { compareSalesDescending } from '../lib/dataStore';
+import { moveToTrash } from '../lib/trashService';
 
 // Helper to strip any undefined values and prevent Firestore rejection
 function cleanDataForFirestore(obj: any): any {
@@ -708,9 +709,30 @@ export default function CustomerLedgerView({
         }
       }
 
+      // Archive to Trash before deleting
+      await moveToTrash({
+        collectionName: 'sales',
+        originalId: deletingInvoice.id,
+        data: deletingInvoice,
+        title: `Invoice #${deletingInvoice.invoiceNo}`,
+        subtitle: `${customer?.name || 'Customer'} • PKR ${(deletingInvoice.total || 0).toLocaleString()}`,
+        itemType: 'Sales Invoice',
+        storeId: activeStoreId || 'default-store',
+        user: {
+          uid: auth.currentUser?.uid,
+          email: auth.currentUser?.email || '',
+          name: auth.currentUser?.email || 'User'
+        },
+        meta: {
+          referenceNo: deletingInvoice.invoiceNo,
+          amount: deletingInvoice.total,
+          customerName: customer?.name
+        }
+      });
+
       // Delete invoice document
       await deleteDoc(doc(db, 'sales', deletingInvoice.id));
-      toast.success(`Invoice ${deletingInvoice.invoiceNo} has been deleted successfully!`);
+      toast.success(`Invoice ${deletingInvoice.invoiceNo} moved to Trash. You can recover it from the Trash page!`);
       setDeletingInvoice(null);
     } catch (err: any) {
       console.error('Error deleting invoice:', err);

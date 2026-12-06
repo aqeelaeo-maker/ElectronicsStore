@@ -17,7 +17,8 @@ import {
   Crown,
   Calendar,
   Clock,
-  AlertTriangle
+  AlertTriangle,
+  Trash2
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../lib/utils';
@@ -33,6 +34,7 @@ const allNavigation = [
   { name: 'Customers', href: '/customers', icon: Users },
   { name: 'Vendors', href: '/vendors', icon: Building2 },
   { name: 'Inventory', href: '/inventory', icon: Archive },
+  { name: 'Trash', href: '/trash', icon: Trash2 },
   { name: 'Settings', href: '/settings', icon: Settings },
 ];
 
@@ -41,11 +43,12 @@ export default function Layout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const storeDetails = useDataStore((s) => s.storeDetails);
+  const trashCount = useDataStore((s) => s.trash?.length || 0);
 
-  // User role can ONLY view: Dashboard, Sales, Quotations, Products, Customers
+  // User role can view: Dashboard, Sales, Quotations, Products, Customers, Trash
   // Admin role can view everything in the application
   const visibleNavigation = isUser
-    ? allNavigation.filter(item => ['Dashboard', 'Sales', 'Quotations', 'Products', 'Customers'].includes(item.name))
+    ? allNavigation.filter(item => ['Dashboard', 'Sales', 'Quotations', 'Products', 'Customers', 'Trash'].includes(item.name))
     : allNavigation;
 
   // Initialize store-wide data streaming once across all tabs
@@ -149,7 +152,12 @@ export default function Layout() {
                       isActive ? "text-emerald-300" : "text-emerald-300/60 group-hover:text-emerald-200"
                     )} 
                   />
-                  <span className="truncate text-[11.5px]">{item.name}</span>
+                  <span className="truncate text-[11.5px] flex-1">{item.name}</span>
+                  {item.name === 'Trash' && trashCount > 0 && (
+                    <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-500 text-white shadow-2xs">
+                      {trashCount}
+                    </span>
+                  )}
                 </Link>
               );
             })}

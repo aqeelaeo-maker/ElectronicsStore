@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDataStore } from '../lib/dataStore';
 import VendorLedgerView from '../components/VendorLedgerView';
 import { Pagination } from '../components/Pagination';
+import { moveToTrash } from '../lib/trashService';
 
 interface Vendor {
   id: string;
@@ -34,7 +35,7 @@ interface Vendor {
 }
 
 export default function Vendors() {
-  const { storeId, role } = useAuth();
+  const { user, storeId, role } = useAuth();
   
   // Instant persistent reactive data from useDataStore
   const vendors = useDataStore((s) => s.vendors);
@@ -271,8 +272,34 @@ export default function Vendors() {
   const handleDeleteVendor = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this vendor?')) {
       try {
+        const vendor = vendors.find(v => v.id === id);
+        if (vendor) {
+          const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+          await moveToTrash({
+            collectionName: 'vendors',
+            originalId: id,
+            data: vendor,
+            title: vendor.name || vendor.companyName,
+            subtitle: `Company: ${vendor.companyName} • Phone: ${vendor.phone || vendor.mobile || 'N/A'} • Balance: PKR ${(vendor.balance || 0).toLocaleString()}`,
+            itemType: 'Vendor',
+            storeId: effectiveStoreId,
+            user: {
+              uid: user?.uid,
+              email: user?.email || '',
+              name: user?.displayName || user?.email || 'User',
+              role
+            },
+            meta: {
+              vendorName: vendor.name || vendor.companyName,
+              companyName: vendor.companyName,
+              phone: vendor.phone || vendor.mobile,
+              balance: vendor.balance
+            }
+          });
+        }
+
         await deleteDoc(doc(db, 'vendors', id));
-        toast.success('Vendor deleted successfully');
+        toast.success(`Vendor "${vendor?.name || vendor?.companyName || 'Vendor'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting vendor:', error);
         toast.error('Failed to delete vendor');

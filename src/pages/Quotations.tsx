@@ -51,6 +51,7 @@ import { useDataStore } from '../lib/dataStore';
 import BarcodeScannerModal, { playScanBeep } from '../components/BarcodeScannerModal';
 import { Pagination } from '../components/Pagination';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
+import { moveToTrash } from '../lib/trashService';
 
 interface Product {
   id: string;
@@ -174,7 +175,7 @@ const groupQuotationItems = (items: QuotationItem[]): QuotationItem[] => {
 };
 
 export default function Quotations() {
-  const { storeId } = useAuth();
+  const { user, storeId } = useAuth();
   const navigate = useNavigate();
 
   // Instant persistent reactive data from useDataStore
@@ -635,8 +636,33 @@ export default function Quotations() {
   const handleConfirmDelete = async () => {
     if (!quoteToDelete) return;
     try {
+      const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+      
+      // Move to Trash so it can be recovered
+      await moveToTrash({
+        collectionName: 'quotations',
+        originalId: quoteToDelete.id,
+        data: quoteToDelete,
+        title: `Quotation #${quoteToDelete.quotationNo}`,
+        subtitle: `${quoteToDelete.customerName || 'Customer'} • PKR ${(quoteToDelete.total || 0).toLocaleString()}`,
+        itemType: 'Quotation',
+        storeId: effectiveStoreId,
+        user: {
+          uid: user?.uid,
+          email: user?.email || '',
+          name: user?.displayName || user?.email || 'User'
+        },
+        meta: {
+          referenceNo: quoteToDelete.quotationNo,
+          amount: quoteToDelete.total,
+          customerName: quoteToDelete.customerName,
+          itemsCount: quoteToDelete.items?.length || 0,
+          status: quoteToDelete.status
+        }
+      });
+
       await deleteDoc(doc(db, 'quotations', quoteToDelete.id));
-      toast.success(`Quotation ${quoteToDelete.quotationNo} deleted successfully.`);
+      toast.success(`Quotation ${quoteToDelete.quotationNo} moved to Trash. You can recover it from the Trash page.`);
       if (selectedQuotation?.id === quoteToDelete.id) {
         setShowDetailModal(false);
         setSelectedQuotation(null);

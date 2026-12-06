@@ -45,6 +45,7 @@ import { db, auth } from '../lib/firebase';
 import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
+import { moveToTrash } from '../lib/trashService';
 
 // Helper to strip any undefined values and prevent Firestore rejection
 function cleanDataForFirestore(obj: any): any {
@@ -954,8 +955,30 @@ export default function VendorLedgerView({ vendor, storeId, onBack }: VendorLedg
         }
       }
 
+      // Archive to Trash before deleting
+      await moveToTrash({
+        collectionName: 'inventoryLogs',
+        originalId: deletingPurchase.id,
+        data: deletingPurchase,
+        title: `Purchase: ${deletingPurchase.productName || 'Inventory Purchase'}`,
+        subtitle: `Vendor: ${vendor?.companyName || vendor?.name || 'Vendor'} • Qty: ${deletingPurchase.quantityAdded} • Ref: ${deletingPurchase.referenceNumber || 'N/A'}`,
+        itemType: 'Inventory Log',
+        storeId: activeStoreId || 'default-store',
+        user: {
+          uid: auth.currentUser?.uid,
+          email: auth.currentUser?.email || '',
+          name: auth.currentUser?.email || 'User'
+        },
+        meta: {
+          referenceNo: deletingPurchase.referenceNumber,
+          productName: deletingPurchase.productName,
+          quantity: deletingPurchase.quantityAdded,
+          vendorName: vendor?.companyName || vendor?.name
+        }
+      });
+
       await deleteDoc(doc(db, 'inventoryLogs', deletingPurchase.id));
-      toast.success(`Purchase record ${deletingPurchase.referenceNumber || deletingPurchase.id} deleted successfully!`);
+      toast.success(`Purchase record ${deletingPurchase.referenceNumber || deletingPurchase.id} moved to Trash. You can recover it from the Trash page.`);
       setDeletingPurchase(null);
     } catch (err: any) {
       console.error('Error deleting purchase:', err);

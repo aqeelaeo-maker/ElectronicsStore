@@ -5,6 +5,7 @@ import { Search, Plus, Trash2, Hash, AlertCircle, Zap, User, Filter } from 'luci
 import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { useDataStore } from '../lib/dataStore';
+import { moveToTrash } from '../lib/trashService';
 
 interface Product {
   id: string;
@@ -28,7 +29,7 @@ interface SerialNumber {
 }
 
 export default function SerialNumbers() {
-  const { storeId, role } = useAuth();
+  const { user, storeId, role } = useAuth();
   
   // Instant persistent reactive data from useDataStore
   const products = useDataStore((s) => s.products);
@@ -239,6 +240,29 @@ export default function SerialNumbers() {
   const handleDeleteSerialNumber = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this serial number?')) {
       try {
+        const serial = serialNumbers.find(s => s.id === id);
+        const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+        await moveToTrash({
+          collectionName: 'serialNumbers',
+          originalId: id,
+          data: serial || { id, productId: selectedProduct?.id },
+          title: `Serial Number: ${serial?.serialNumber || id}`,
+          subtitle: `Product: ${selectedProduct?.name || 'Product'} • Vendor: ${serial?.vendorName || 'N/A'}`,
+          itemType: 'Serial Number',
+          storeId: effectiveStoreId,
+          user: {
+            uid: user?.uid,
+            email: user?.email || '',
+            name: user?.displayName || user?.email || 'User',
+            role
+          },
+          meta: {
+            serialNumber: serial?.serialNumber,
+            productName: selectedProduct?.name,
+            vendorName: serial?.vendorName
+          }
+        });
+
         await deleteDoc(doc(db, 'serialNumbers', id));
         if (selectedProduct) {
           try {
@@ -249,7 +273,7 @@ export default function SerialNumbers() {
             console.warn('Could not decrement product stock count:', err);
           }
         }
-        toast.success('Serial number deleted successfully');
+        toast.success(`Serial "${serial?.serialNumber || id}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting serial number:', error);
         toast.error('Failed to delete serial number');

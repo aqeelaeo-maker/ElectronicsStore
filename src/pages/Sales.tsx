@@ -57,6 +57,7 @@ import BarcodeScannerModal, { playScanBeep } from '../components/BarcodeScannerM
 import SalesReturnModal, { printReturnReceipt, downloadReturnReceiptPdf, SaleReturnRecord } from '../components/SalesReturnModal';
 import { Pagination } from '../components/Pagination';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
+import { moveToTrash } from '../lib/trashService';
 
 interface Product {
   id: string;
@@ -185,7 +186,7 @@ const groupSaleItemsForPrint = (items: SaleItem[]): SaleItem[] => {
 };
 
 export default function Sales() {
-  const { storeId, role } = useAuth();
+  const { user, sessionUser, activeRole, storeId, role } = useAuth();
 
   // Instant persistent reactive data from useDataStore
   const sales = useDataStore((s) => s.sales);
@@ -1300,6 +1301,32 @@ export default function Sales() {
         }
       }
 
+      // Archive to Trash before deleting so it can always be recovered
+      await moveToTrash({
+        collectionName: 'sales',
+        originalId: sale.id,
+        data: sale,
+        title: `Invoice #${sale.invoiceNo}`,
+        subtitle: `${sale.customerName || 'Customer'} • PKR ${(sale.total || 0).toLocaleString()}`,
+        itemType: 'Sales Invoice',
+        storeId: effectiveStoreId,
+        user: {
+          uid: user?.uid,
+          email: user?.email || '',
+          name: sessionUser?.name || user?.email || 'User',
+          role: activeRole || ''
+        },
+        meta: {
+          referenceNo: sale.invoiceNo,
+          amount: sale.total,
+          customerName: sale.customerName,
+          itemsCount: sale.items?.length || 0,
+          paymentMode: sale.paymentMode,
+          status: sale.status
+        },
+        batch
+      });
+
       // Delete the invoice document directly from database
       batch.delete(doc(db, 'sales', sale.id));
       
@@ -1327,7 +1354,7 @@ export default function Sales() {
         }
       } catch {}
 
-      toast.success(`Invoice ${sale.invoiceNo} has been deleted successfully!`);
+      toast.success(`Invoice ${sale.invoiceNo} moved to Trash. You can recover it anytime from the Trash page!`);
     } catch (error) {
       console.error('Error deleting invoice:', error);
       toast.error('Failed to delete invoice');

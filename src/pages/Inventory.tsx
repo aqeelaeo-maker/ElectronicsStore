@@ -36,6 +36,7 @@ import { useDataStore } from '../lib/dataStore';
 import AddInventoryStock, { Product, Vendor } from './AddInventoryStock';
 import { DEFAULT_PRODUCT_CATEGORIES } from './Settings';
 import { Pagination } from '../components/Pagination';
+import { moveToTrash } from '../lib/trashService';
 
 interface InventoryLog {
   id: string;
@@ -83,7 +84,7 @@ export interface ProductVendorBreakdown {
 
 export default function Inventory({ initialAddStock = false }: InventoryProps) {
   const navigate = useNavigate();
-  const { storeId } = useAuth();
+  const { user, storeId } = useAuth();
 
   // Instant persistent reactive data from useDataStore
   const products = useDataStore((s) => s.products);
@@ -158,8 +159,30 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
         });
       }
 
+      const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+      await moveToTrash({
+        collectionName: 'inventoryLogs',
+        originalId: log.id,
+        data: log,
+        title: `Stock Log: ${product?.name || 'Inventory Log'}`,
+        subtitle: `Qty: ${log.quantityAdded} • Vendor: ${log.vendorName || 'N/A'} • Ref: ${log.referenceNumber || 'N/A'}`,
+        itemType: 'Inventory Log',
+        storeId: effectiveStoreId,
+        user: {
+          uid: user?.uid,
+          email: user?.email || '',
+          name: user?.displayName || user?.email || 'User'
+        },
+        meta: {
+          productName: product?.name,
+          quantity: log.quantityAdded,
+          vendorName: log.vendorName,
+          referenceNo: log.referenceNumber
+        }
+      });
+
       await deleteDoc(doc(db, 'inventoryLogs', log.id));
-      toast.success('Transaction log deleted and product stock reverted');
+      toast.success('Transaction log moved to Trash. You can recover it from the Trash page.');
     } catch (error: any) {
       console.error('Error deleting transaction log:', error);
       toast.error(`Failed to delete transaction log: ${error?.message || 'Unknown error'}`);
@@ -316,6 +339,28 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
       return;
     }
     try {
+      const serialRecord = allSerials.find(s => s.id === serialId);
+      const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+      await moveToTrash({
+        collectionName: 'serialNumbers',
+        originalId: serialId,
+        data: serialRecord || { id: serialId, serialNumber: serialNum, productId: editingProduct?.id },
+        title: `Serial Number: ${serialNum}`,
+        subtitle: `Product: ${editingProduct?.name || 'Product'} • Vendor: ${serialRecord?.vendorName || 'N/A'}`,
+        itemType: 'Serial Number',
+        storeId: effectiveStoreId,
+        user: {
+          uid: user?.uid,
+          email: user?.email || '',
+          name: user?.displayName || user?.email || 'User'
+        },
+        meta: {
+          serialNumber: serialNum,
+          productName: editingProduct?.name,
+          vendorName: serialRecord?.vendorName
+        }
+      });
+
       await deleteDoc(doc(db, 'serialNumbers', serialId));
       if (editProdStock > 0) {
         const newStock = Math.max(0, editProdStock - 1);
@@ -327,7 +372,7 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
           });
         }
       }
-      toast.success(`Serial ${serialNum} removed`);
+      toast.success(`Serial ${serialNum} moved to Trash. You can recover it from the Trash page.`);
     } catch (err: any) {
       console.error('Error removing serial number:', err);
       toast.error('Failed to delete serial number');
@@ -383,13 +428,38 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
 
   // Delete Product
   const handleDeleteProduct = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to delete "${name}"? This action cannot be undone.`)) {
+    if (!window.confirm(`Are you sure you want to delete "${name}"?`)) {
       return;
     }
 
     try {
+      const product = products.find(p => p.id === id);
+      if (product) {
+        const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+        await moveToTrash({
+          collectionName: 'products',
+          originalId: id,
+          data: product,
+          title: name,
+          subtitle: `Model: ${product.modelNumber || 'N/A'} • Stock: ${product.stock || 0} ${product.unit || 'pcs'}`,
+          itemType: 'Product',
+          storeId: effectiveStoreId,
+          user: {
+            uid: user?.uid,
+            email: user?.email || '',
+            name: user?.displayName || user?.email || 'User'
+          },
+          meta: {
+            category: product.category,
+            brand: product.brand,
+            modelNumber: product.modelNumber,
+            stock: product.stock
+          }
+        });
+      }
+
       await deleteDoc(doc(db, 'products', id));
-      toast.success('Product deleted successfully');
+      toast.success(`Product "${name}" moved to Trash. You can recover it from the Trash page.`);
     } catch (error: any) {
       console.error('Error deleting product:', error);
       toast.error(`Failed to delete product: ${error?.message || 'Unknown error'}`);

@@ -38,6 +38,7 @@ export interface DataStoreState {
   inventoryLogs: any[];
   vendorPayments: any[];
   customerPayments: any[];
+  trash: any[];
   storeDetails: StoreDetails;
 
   salesLoaded: boolean;
@@ -49,6 +50,7 @@ export interface DataStoreState {
   inventoryLogsLoaded: boolean;
   vendorPaymentsLoaded: boolean;
   customerPaymentsLoaded: boolean;
+  trashLoaded: boolean;
   storeDetailsLoaded: boolean;
 
   setStoreId: (storeId: string | null) => void;
@@ -61,6 +63,7 @@ export interface DataStoreState {
   setInventoryLogs: (logs: any[]) => void;
   setVendorPayments: (payments: any[]) => void;
   setCustomerPayments: (payments: any[]) => void;
+  setTrash: (trash: any[]) => void;
   setStoreDetails: (details: Partial<StoreDetails>) => void;
   resetAll: () => void;
 }
@@ -252,6 +255,7 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
   inventoryLogs: [],
   vendorPayments: [],
   customerPayments: [],
+  trash: [],
   storeDetails: defaultStoreDetails,
 
   salesLoaded: false,
@@ -263,6 +267,7 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
   inventoryLogsLoaded: false,
   vendorPaymentsLoaded: false,
   customerPaymentsLoaded: false,
+  trashLoaded: false,
   storeDetailsLoaded: false,
 
   setStoreId: (storeId) => set({ storeId }),
@@ -275,6 +280,7 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
   setInventoryLogs: (inventoryLogs) => set({ inventoryLogs, inventoryLogsLoaded: true }),
   setVendorPayments: (vendorPayments) => set({ vendorPayments, vendorPaymentsLoaded: true }),
   setCustomerPayments: (customerPayments) => set({ customerPayments, customerPaymentsLoaded: true }),
+  setTrash: (trash) => set({ trash, trashLoaded: true }),
   setStoreDetails: (details) => set((state) => ({
     storeDetails: { ...state.storeDetails, ...details },
     storeDetailsLoaded: true
@@ -289,6 +295,7 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
     inventoryLogs: [],
     vendorPayments: [],
     customerPayments: [],
+    trash: [],
     storeDetails: defaultStoreDetails,
     salesLoaded: false,
     productsLoaded: false,
@@ -299,6 +306,7 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
     inventoryLogsLoaded: false,
     vendorPaymentsLoaded: false,
     customerPaymentsLoaded: false,
+    trashLoaded: false,
     storeDetailsLoaded: false
   })
 }));
@@ -499,6 +507,49 @@ export const initDataListeners = (storeId: string): (() => void) => {
     useDataStore.setState({ storeDetailsLoaded: true });
   });
   activeSubscriptions.push(unsubStore);
+
+  // 11. Trash query
+  const qTrash = query(collection(db, 'trash'), where('storeId', '==', storeId));
+  const unsubTrash = onSnapshot(qTrash, (snapshot) => {
+    const list: any[] = [];
+    snapshot.forEach((d) => list.push({ id: d.id, ...d.data() }));
+    // Also include any local offline trash items that might not have synced yet
+    try {
+      const raw = localStorage.getItem('app_trash_local_backup');
+      if (raw) {
+        const localList = JSON.parse(raw);
+        if (Array.isArray(localList)) {
+          const remoteIds = new Set(list.map(item => item.id));
+          localList.forEach((item: any) => {
+            if (item && item.id && !remoteIds.has(item.id) && (item.storeId === storeId || !item.storeId)) {
+              list.push(item);
+            }
+          });
+        }
+      }
+    } catch {}
+
+    list.sort((a, b) => {
+      const timeA = new Date(a.deletedAtIso || (a.deletedAt?.seconds ? a.deletedAt.seconds * 1000 : 0)).getTime();
+      const timeB = new Date(b.deletedAtIso || (b.deletedAt?.seconds ? b.deletedAt.seconds * 1000 : 0)).getTime();
+      return timeB - timeA;
+    });
+    useDataStore.getState().setTrash(list);
+  }, (err) => {
+    console.warn('DataStore trash error:', err);
+    // Fallback to local storage if offline or permissions issue
+    try {
+      const raw = localStorage.getItem('app_trash_local_backup');
+      if (raw) {
+        const localList = JSON.parse(raw);
+        if (Array.isArray(localList)) {
+          useDataStore.getState().setTrash(localList.filter(i => i.storeId === storeId || !i.storeId));
+        }
+      }
+    } catch {}
+    useDataStore.setState({ trashLoaded: true });
+  });
+  activeSubscriptions.push(unsubTrash);
 
   return () => {
     activeSubscriptions.forEach((unsub) => {

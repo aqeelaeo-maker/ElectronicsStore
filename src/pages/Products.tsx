@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDataStore } from '../lib/dataStore';
 import { DEFAULT_PRODUCT_CATEGORIES } from './Settings';
 import { Pagination } from '../components/Pagination';
+import { moveToTrash } from '../lib/trashService';
 
 interface Product {
   id: string;
@@ -24,7 +25,7 @@ interface Product {
 }
 
 export default function Products() {
-  const { storeId, role } = useAuth();
+  const { user, storeId, role } = useAuth();
   
   // Instant persistent reactive data from useDataStore
   const products = useDataStore((s) => s.products);
@@ -158,8 +159,35 @@ export default function Products() {
   const handleDeleteProduct = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this product?')) {
       try {
+        const product = products.find(p => p.id === id);
+        if (product) {
+          const effectiveStoreId = storeId || useDataStore.getState().storeId || localStorage.getItem('app_store_id') || 'default-store';
+          await moveToTrash({
+            collectionName: 'products',
+            originalId: id,
+            data: product,
+            title: product.name,
+            subtitle: `Model: ${product.modelNumber || 'N/A'} • Stock: ${product.stock || 0} ${product.unit || 'pcs'}`,
+            itemType: 'Product',
+            storeId: effectiveStoreId,
+            user: {
+              uid: user?.uid,
+              email: user?.email || '',
+              name: user?.displayName || user?.email || 'User',
+              role
+            },
+            meta: {
+              category: product.category,
+              brand: product.brand,
+              modelNumber: product.modelNumber,
+              salePrice: product.salePrice,
+              stock: product.stock
+            }
+          });
+        }
+
         await deleteDoc(doc(db, 'products', id));
-        toast.success('Product deleted successfully');
+        toast.success(`Product "${product?.name || 'Item'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting product:', error);
         toast.error('Failed to delete product');
