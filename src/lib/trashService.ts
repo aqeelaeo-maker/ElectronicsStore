@@ -3,6 +3,7 @@ import {
   doc, 
   setDoc, 
   deleteDoc, 
+  updateDoc,
   serverTimestamp, 
   WriteBatch,
   getDoc
@@ -200,7 +201,7 @@ export async function moveToTrash(params: MoveToTrashParams): Promise<string> {
     meta: sanitizeForFirestore(meta)
   };
 
-  // Save to local storage immediately so it can never be lost
+    // Save to local storage immediately so it can never be lost
   saveToLocalTrashBackup(trashPayload);
 
   // If part of an atomic batch
@@ -214,13 +215,62 @@ export async function moveToTrash(params: MoveToTrashParams): Promise<string> {
     }
   }
 
-  // Update in dataStore optimistically if store matches
+  // Delete original document from Firestore
   try {
-    const currentTrash = useDataStore.getState().trash || [];
-    useDataStore.setState({
-      trash: [trashPayload, ...currentTrash]
-    });
-  } catch {}
+    await deleteDoc(doc(db, collectionName, originalId));
+  } catch (err) {
+    console.warn(`Could not deleteDoc from ${collectionName}:`, err);
+    try {
+      await updateDoc(doc(db, collectionName, originalId), {
+        isDeleted: true,
+        deletedAt: serverTimestamp()
+      });
+    } catch {}
+  }
+
+  // Remove from active collections in useDataStore immediately
+  try {
+    const state = useDataStore.getState();
+    const currentTrash = state.trash || [];
+    const updatedTrash = [trashPayload, ...currentTrash.filter(t => t.id !== trashId)];
+
+    const patch: any = {
+      trash: updatedTrash
+    };
+
+    if (collectionName === 'sales') {
+      const invNo = meta?.referenceNo || data?.invoiceNo;
+      patch.sales = (state.sales || []).filter(s => s.id !== originalId && (!invNo || s.invoiceNo !== invNo));
+      try {
+        const raw = localStorage.getItem('app_offline_sales_backup');
+        if (raw) {
+          const list = JSON.parse(raw);
+          if (Array.isArray(list)) {
+            const updated = list.filter((b: any) => b.id !== originalId && (!invNo || b.invoiceNo !== invNo));
+            localStorage.setItem('app_offline_sales_backup', JSON.stringify(updated));
+          }
+        }
+      } catch {}
+    } else if (collectionName === 'products') {
+      patch.products = (state.products || []).filter(p => p.id !== originalId);
+    } else if (collectionName === 'customers') {
+      patch.customers = (state.customers || []).filter(c => c.id !== originalId);
+    } else if (collectionName === 'vendors') {
+      patch.vendors = (state.vendors || []).filter(v => v.id !== originalId);
+    } else if (collectionName === 'quotations') {
+      const qNo = meta?.referenceNo || data?.quotationNo;
+      patch.quotations = (state.quotations || []).filter(q => q.id !== originalId && (!qNo || q.quotationNo !== qNo));
+    } else if (collectionName === 'inventoryLogs') {
+      patch.inventoryLogs = (state.inventoryLogs || []).filter(l => l.id !== originalId);
+    } else if (collectionName === 'serialNumbers') {
+      const sn = meta?.serialNumber || data?.serialNumber;
+      patch.allSerials = (state.allSerials || []).filter(s => s.id !== originalId && (!sn || s.serialNumber !== sn));
+    }
+
+    useDataStore.setState(patch);
+  } catch (err) {
+    console.warn('Error updating useDataStore state in moveToTrash:', err);
+  }
 
   return trashId;
 }
@@ -240,6 +290,7 @@ export async function restoreFromTrash(record: TrashRecord): Promise<{ success: 
       ...data,
       id: originalId,
       storeId: storeId || data.storeId || 'default-store',
+      isDeleted: false,
       restoredAt: new Date().toISOString()
     };
 
@@ -267,19 +318,19 @@ export async function restoreFromTrash(record: TrashRecord): Promise<{ success: 
       // Add back to respective collection array
       const patch: any = { trash: updatedTrash };
       if (collectionName === 'sales') {
-        patch.sales = [itemData, ...state.sales];
+        patch.sales = [itemData, ...state.sales.filter(s => s.id !== originalId)];
       } else if (collectionName === 'quotations') {
-        patch.quotations = [itemData, ...state.quotations];
+        patch.quotations = [itemData, ...state.quotations.filter(q => q.id !== originalId)];
       } else if (collectionName === 'products') {
-        patch.products = [itemData, ...state.products];
+        patch.products = [itemData, ...state.products.filter(p => p.id !== originalId)];
       } else if (collectionName === 'customers') {
-        patch.customers = [itemData, ...state.customers];
+        patch.customers = [itemData, ...state.customers.filter(c => c.id !== originalId)];
       } else if (collectionName === 'vendors') {
-        patch.vendors = [itemData, ...state.vendors];
+        patch.vendors = [itemData, ...state.vendors.filter(v => v.id !== originalId)];
       } else if (collectionName === 'serialNumbers') {
-        patch.allSerials = [itemData, ...state.allSerials];
+        patch.allSerials = [itemData, ...state.allSerials.filter(s => s.id !== originalId)];
       } else if (collectionName === 'inventoryLogs') {
-        patch.inventoryLogs = [itemData, ...state.inventoryLogs];
+        patch.inventoryLogs = [itemData, ...state.inventoryLogs.filter(l => l.id !== originalId)];
       }
       useDataStore.setState(patch);
     } catch {}

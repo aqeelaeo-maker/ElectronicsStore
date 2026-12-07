@@ -186,7 +186,11 @@ export default function Products() {
           });
         }
 
-        await deleteDoc(doc(db, 'products', id));
+        // Optimistically remove from useDataStore products
+        useDataStore.setState((state) => ({
+          products: state.products.filter(p => p.id !== id)
+        }));
+
         toast.success(`Product "${product?.name || 'Item'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting product:', error);

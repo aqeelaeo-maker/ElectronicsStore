@@ -298,7 +298,11 @@ export default function Vendors() {
           });
         }
 
-        await deleteDoc(doc(db, 'vendors', id));
+        // Optimistically remove from useDataStore vendors
+        useDataStore.setState((state) => ({
+          vendors: state.vendors.filter(v => v.id !== id)
+        }));
+
         toast.success(`Vendor "${vendor?.name || vendor?.companyName || 'Vendor'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting vendor:', error);

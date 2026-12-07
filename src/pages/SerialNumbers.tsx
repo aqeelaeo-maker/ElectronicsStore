@@ -263,7 +263,12 @@ export default function SerialNumbers() {
           }
         });
 
-        await deleteDoc(doc(db, 'serialNumbers', id));
+        // Remove from local and store state immediately
+        setSerialNumbers(prev => prev.filter(s => s.id !== id));
+        useDataStore.setState(state => ({
+          allSerials: state.allSerials.filter(s => s.id !== id && s.serialNumber !== serial?.serialNumber)
+        }));
+
         if (selectedProduct) {
           try {
             await updateDoc(doc(db, 'products', selectedProduct.id), {

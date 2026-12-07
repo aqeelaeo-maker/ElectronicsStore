@@ -45,7 +45,7 @@ import { db, auth } from '../lib/firebase';
 import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
-import { compareSalesDescending } from '../lib/dataStore';
+import { compareSalesDescending, useDataStore } from '../lib/dataStore';
 import { moveToTrash } from '../lib/trashService';
 
 // Helper to strip any undefined values and prevent Firestore rejection
@@ -730,8 +730,11 @@ export default function CustomerLedgerView({
         }
       });
 
-      // Delete invoice document
-      await deleteDoc(doc(db, 'sales', deletingInvoice.id));
+      // Optimistically remove from useDataStore sales
+      useDataStore.setState((state) => ({
+        sales: state.sales.filter(s => s.id !== deletingInvoice.id && s.invoiceNo !== deletingInvoice.invoiceNo)
+      }));
+
       toast.success(`Invoice ${deletingInvoice.invoiceNo} moved to Trash. You can recover it from the Trash page!`);
       setDeletingInvoice(null);
     } catch (err: any) {

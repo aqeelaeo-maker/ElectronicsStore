@@ -224,7 +224,11 @@ export default function Customers() {
           });
         }
 
-        await deleteDoc(doc(db, 'customers', id));
+        // Optimistically remove from useDataStore customers
+        useDataStore.setState((state) => ({
+          customers: state.customers.filter(c => c.id !== id)
+        }));
+
         toast.success(`Customer "${customer?.name || 'Customer'}" moved to Trash. You can recover it from the Trash page.`);
       } catch (error) {
         console.error('Error deleting customer:', error);

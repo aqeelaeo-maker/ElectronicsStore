@@ -661,7 +661,11 @@ export default function Quotations() {
         }
       });
 
-      await deleteDoc(doc(db, 'quotations', quoteToDelete.id));
+      // Ensure filtered out of quotations state immediately
+      useDataStore.setState((state) => ({
+        quotations: state.quotations.filter(q => q.id !== quoteToDelete.id && q.quotationNo !== quoteToDelete.quotationNo)
+      }));
+
       toast.success(`Quotation ${quoteToDelete.quotationNo} moved to Trash. You can recover it from the Trash page.`);
       if (selectedQuotation?.id === quoteToDelete.id) {
         setShowDetailModal(false);

@@ -46,6 +46,7 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../contexts/AuthContext';
 import { downloadHtmlAsPdf } from '../lib/pdfDownloader';
 import { moveToTrash } from '../lib/trashService';
+import { useDataStore } from '../lib/dataStore';
 
 // Helper to strip any undefined values and prevent Firestore rejection
 function cleanDataForFirestore(obj: any): any {
@@ -977,7 +978,11 @@ export default function VendorLedgerView({ vendor, storeId, onBack }: VendorLedg
         }
       });
 
-      await deleteDoc(doc(db, 'inventoryLogs', deletingPurchase.id));
+      // Optimistically remove from useDataStore inventoryLogs
+      useDataStore.setState((state) => ({
+        inventoryLogs: state.inventoryLogs.filter(l => l.id !== deletingPurchase.id)
+      }));
+
       toast.success(`Purchase record ${deletingPurchase.referenceNumber || deletingPurchase.id} moved to Trash. You can recover it from the Trash page.`);
       setDeletingPurchase(null);
     } catch (err: any) {

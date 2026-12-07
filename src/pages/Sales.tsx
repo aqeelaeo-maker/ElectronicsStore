@@ -1323,33 +1323,30 @@ export default function Sales() {
           itemsCount: sale.items?.length || 0,
           paymentMode: sale.paymentMode,
           status: sale.status
-        },
-        batch
+        }
       });
 
-      // Delete the invoice document directly from database
-      batch.delete(doc(db, 'sales', sale.id));
-      
+      // Commit secondary balance adjustments if any
       try {
         await Promise.race([
           batch.commit(),
           new Promise((resolve) => setTimeout(resolve, 1500))
         ]);
       } catch (commitErr) {
-        console.warn('Batch commit deletion note:', commitErr);
+        console.warn('Batch commit balance adjustments note:', commitErr);
       }
 
       // Optimistic update in dataStore
-      useDataStore.setState({
-        sales: useDataStore.getState().sales.filter(s => s.id !== sale.id)
-      });
+      useDataStore.setState((state) => ({
+        sales: state.sales.filter(s => s.id !== sale.id && s.invoiceNo !== sale.invoiceNo)
+      }));
 
       // Remove from localStorage offline backup if present
       try {
         const savedBackup = localStorage.getItem('app_offline_sales_backup');
         if (savedBackup) {
           const backupList = JSON.parse(savedBackup);
-          const updatedBackup = backupList.filter((b: any) => b.id !== sale.id);
+          const updatedBackup = backupList.filter((b: any) => b.id !== sale.id && b.invoiceNo !== sale.invoiceNo);
           localStorage.setItem('app_offline_sales_backup', JSON.stringify(updatedBackup));
         }
       } catch {}

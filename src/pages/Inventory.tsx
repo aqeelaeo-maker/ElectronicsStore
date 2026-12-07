@@ -181,7 +181,11 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
         }
       });
 
-      await deleteDoc(doc(db, 'inventoryLogs', log.id));
+      // Optimistically remove from useDataStore inventoryLogs
+      useDataStore.setState((state) => ({
+        inventoryLogs: state.inventoryLogs.filter(l => l.id !== log.id)
+      }));
+
       toast.success('Transaction log moved to Trash. You can recover it from the Trash page.');
     } catch (error: any) {
       console.error('Error deleting transaction log:', error);
@@ -362,6 +366,9 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
       });
 
       await deleteDoc(doc(db, 'serialNumbers', serialId));
+      useDataStore.setState((state) => ({
+        allSerials: state.allSerials.filter(s => s.id !== serialId && s.serialNumber !== serialNum)
+      }));
       if (editProdStock > 0) {
         const newStock = Math.max(0, editProdStock - 1);
         setEditProdStock(newStock);
@@ -458,7 +465,11 @@ export default function Inventory({ initialAddStock = false }: InventoryProps) {
         });
       }
 
-      await deleteDoc(doc(db, 'products', id));
+      // Optimistically remove from useDataStore products
+      useDataStore.setState((state) => ({
+        products: state.products.filter(p => p.id !== id)
+      }));
+
       toast.success(`Product "${name}" moved to Trash. You can recover it from the Trash page.`);
     } catch (error: any) {
       console.error('Error deleting product:', error);

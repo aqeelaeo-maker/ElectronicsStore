@@ -244,6 +244,58 @@ function createStore<T>(initializer: (set: (partial: Partial<T> | ((state: T) =>
   return useStore;
 }
 
+export const getTrashedOriginalIds = (trashList?: any[]): {
+  idsByCollection: Record<string, Set<string>>;
+  invoiceNos: Set<string>;
+  serialNumbers: Set<string>;
+} => {
+  const currentTrash = trashList !== undefined ? trashList : (useDataStore ? useDataStore.getState().trash || [] : []);
+  const idsByCollection: Record<string, Set<string>> = {
+    sales: new Set(),
+    quotations: new Set(),
+    products: new Set(),
+    customers: new Set(),
+    vendors: new Set(),
+    inventoryLogs: new Set(),
+    serialNumbers: new Set()
+  };
+  const invoiceNos = new Set<string>();
+  const serialNumbers = new Set<string>();
+
+  const allTrash: any[] = [...currentTrash];
+  try {
+    const raw = localStorage.getItem('app_trash_local_backup');
+    if (raw) {
+      const localList = JSON.parse(raw);
+      if (Array.isArray(localList)) {
+        localList.forEach((t: any) => {
+          if (t && !allTrash.some(existing => existing.id === t.id)) {
+            allTrash.push(t);
+          }
+        });
+      }
+    }
+  } catch {}
+
+  allTrash.forEach((t: any) => {
+    if (!t) return;
+    const col = t.collectionName;
+    if (t.originalId && idsByCollection[col]) {
+      idsByCollection[col].add(String(t.originalId));
+    }
+    if (col === 'sales') {
+      if (t.meta?.referenceNo) invoiceNos.add(String(t.meta.referenceNo).trim().toUpperCase());
+      if (t.data?.invoiceNo) invoiceNos.add(String(t.data.invoiceNo).trim().toUpperCase());
+    }
+    if (col === 'serialNumbers') {
+      if (t.meta?.serialNumber) serialNumbers.add(String(t.meta.serialNumber).trim().toUpperCase());
+      if (t.data?.serialNumber) serialNumbers.add(String(t.data.serialNumber).trim().toUpperCase());
+    }
+  });
+
+  return { idsByCollection, invoiceNos, serialNumbers };
+};
+
 export const useDataStore = createStore<DataStoreState>((set) => ({
   storeId: null,
   sales: [],
@@ -271,16 +323,71 @@ export const useDataStore = createStore<DataStoreState>((set) => ({
   storeDetailsLoaded: false,
 
   setStoreId: (storeId) => set({ storeId }),
-  setSales: (sales) => set({ sales: [...sales].sort(compareSalesDescending), salesLoaded: true }),
-  setProducts: (products) => set({ products, productsLoaded: true }),
-  setCustomers: (customers) => set({ customers, customersLoaded: true }),
-  setVendors: (vendors) => set({ vendors, vendorsLoaded: true }),
-  setAllSerials: (allSerials) => set({ allSerials, serialsLoaded: true }),
-  setQuotations: (quotations) => set({ quotations, quotationsLoaded: true }),
-  setInventoryLogs: (inventoryLogs) => set({ inventoryLogs, inventoryLogsLoaded: true }),
+  setSales: (sales) => set((state) => {
+    const { idsByCollection, invoiceNos } = getTrashedOriginalIds(state.trash);
+    const filtered = sales.filter(s => 
+      !s?.isDeleted && 
+      !idsByCollection.sales.has(s.id) && 
+      !invoiceNos.has(String(s.invoiceNo || '').trim().toUpperCase())
+    );
+    return { sales: [...filtered].sort(compareSalesDescending), salesLoaded: true };
+  }),
+  setProducts: (products) => set((state) => {
+    const { idsByCollection } = getTrashedOriginalIds(state.trash);
+    const filtered = products.filter(p => !p?.isDeleted && !idsByCollection.products.has(p.id));
+    return { products: filtered, productsLoaded: true };
+  }),
+  setCustomers: (customers) => set((state) => {
+    const { idsByCollection } = getTrashedOriginalIds(state.trash);
+    const filtered = customers.filter(c => !c?.isDeleted && !idsByCollection.customers.has(c.id));
+    return { customers: filtered, customersLoaded: true };
+  }),
+  setVendors: (vendors) => set((state) => {
+    const { idsByCollection } = getTrashedOriginalIds(state.trash);
+    const filtered = vendors.filter(v => !v?.isDeleted && !idsByCollection.vendors.has(v.id));
+    return { vendors: filtered, vendorsLoaded: true };
+  }),
+  setAllSerials: (allSerials) => set((state) => {
+    const { idsByCollection, serialNumbers } = getTrashedOriginalIds(state.trash);
+    const filtered = allSerials.filter(s => 
+      !s?.isDeleted && 
+      !idsByCollection.serialNumbers.has(s.id) &&
+      !serialNumbers.has(String(s.serialNumber || '').trim().toUpperCase())
+    );
+    return { allSerials: filtered, serialsLoaded: true };
+  }),
+  setQuotations: (quotations) => set((state) => {
+    const { idsByCollection } = getTrashedOriginalIds(state.trash);
+    const filtered = quotations.filter(q => !q?.isDeleted && !idsByCollection.quotations.has(q.id));
+    return { quotations: filtered, quotationsLoaded: true };
+  }),
+  setInventoryLogs: (inventoryLogs) => set((state) => {
+    const { idsByCollection } = getTrashedOriginalIds(state.trash);
+    const filtered = inventoryLogs.filter(l => !l?.isDeleted && !idsByCollection.inventoryLogs.has(l.id));
+    return { inventoryLogs: filtered, inventoryLogsLoaded: true };
+  }),
   setVendorPayments: (vendorPayments) => set({ vendorPayments, vendorPaymentsLoaded: true }),
   setCustomerPayments: (customerPayments) => set({ customerPayments, customerPaymentsLoaded: true }),
-  setTrash: (trash) => set({ trash, trashLoaded: true }),
+  setTrash: (trash) => set((state) => {
+    const { idsByCollection, invoiceNos, serialNumbers } = getTrashedOriginalIds(trash);
+    return {
+      trash,
+      trashLoaded: true,
+      sales: state.sales.filter(s => 
+        !idsByCollection.sales.has(s.id) && 
+        !invoiceNos.has(String(s.invoiceNo || '').trim().toUpperCase())
+      ),
+      products: state.products.filter(p => !idsByCollection.products.has(p.id)),
+      customers: state.customers.filter(c => !idsByCollection.customers.has(c.id)),
+      vendors: state.vendors.filter(v => !idsByCollection.vendors.has(v.id)),
+      quotations: state.quotations.filter(q => !idsByCollection.quotations.has(q.id)),
+      inventoryLogs: state.inventoryLogs.filter(l => !idsByCollection.inventoryLogs.has(l.id)),
+      allSerials: state.allSerials.filter(s => 
+        !idsByCollection.serialNumbers.has(s.id) && 
+        !serialNumbers.has(String(s.serialNumber || '').trim().toUpperCase())
+      )
+    };
+  }),
   setStoreDetails: (details) => set((state) => ({
     storeDetails: { ...state.storeDetails, ...details },
     storeDetailsLoaded: true
